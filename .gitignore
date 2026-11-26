@@ -1,0 +1,4 @@
+/target/
+/Cargo.lock
+/gallery/Cargo.lock
+/gallery/target/

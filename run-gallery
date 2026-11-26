@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export GRAMLOT_EXAMPLES="$(cd "${GRAMLOT_EXAMPLES:-../gramlot-examples}" && pwd)"
+runtime="${CARGO_TARGET_DIR:-$PWD/target}/gramlot-gallery"
+node prepare.mjs "${GRAMLOT_JS:-../gramlot/js}" "$runtime"
+exec cargo run --manifest-path gallery/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-$PWD/target}" -- "$runtime/runtime.json"
