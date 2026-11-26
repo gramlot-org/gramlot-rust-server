@@ -1,0 +1,9 @@
+{
+  "name": "gramlot-rust-gallery-build",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@gramlot/gramlot": "*",
+    "@gramlot/gramlot-serverless": "*"
+  }
+}

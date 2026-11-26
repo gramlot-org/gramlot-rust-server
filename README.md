@@ -1,10 +1,10 @@
 # Gramlot Rust server
 
-A local HTTP adapter for Gramlot pages written in Rust. This development gallery runs the same remote Source lesson as the Python and JavaScript galleries. Rust builds both the initial page and the selected record. The Gramlot JS runtime mounts both XML responses.
+A local HTTP adapter for pages authored in Rust. The gallery displays the first six lessons of the common Gramlot catalog. Navigation, search, settings, Inspector, lesson tabs and explanations use the shared gallery implementation. Each preview opens a Rust page and receives its Source as a Gramlot XML Recipe. Code shows the complete Rust, Python and JavaScript declarations.
 
 ## Run the gallery
 
-Use a current Rust toolchain with Cargo, Node.js 22 or later, the Gramlot JS development build that reads XML Recipes, and the development checkout of gramlot-examples that contains the Rust lesson. Set the two checkout paths and start the gallery from this repository.
+Use a Rust toolchain with Cargo, Node.js 22.12 or newer, the XML-capable Gramlot JS build and a gramlot-examples checkout containing the Rust lessons. Build the gallery browser assets in the examples checkout (`npm install`, then `npm run build`). Install the build dependencies in this repository (`npm install --package-lock=false`). The serverless directory exporter must support Gramlot’s load-on-use collection libraries. Point all three build packages at the same Gramlot JS installation when developing from local checkouts.
 
 ```sh
 export GRAMLOT_JS=/path/to/gramlot/js
@@ -12,25 +12,21 @@ export GRAMLOT_EXAMPLES=/path/to/gramlot-examples
 ./run-gallery
 ```
 
-The launcher prepares the bootstrap and public asset map from the selected JS build. Cargo compiles the gallery directly from the examples checkout. The running server only needs the compiled binary, prepared runtime.json and the assets listed there. Re-run the launcher after editing a lesson or rebuilding the JS distribution. Its defaults use adjacent gramlot/js and gramlot-examples checkouts. Set PORT to change the loopback port (8049 by default).
+Open [the local gallery](http://127.0.0.1:8049/). Set PORT to choose another loopback port. The default checkout paths are adjacent gramlot/js and gramlot-examples directories.
 
-Open [the gallery](http://127.0.0.1:8049/) and choose **Load a remote Source fragment**. Lamp shows 3 in stock, Desk shows 0, and Chair shows 12. The Code tab displays the complete .rs, .py and .js files. This first Rust gallery contains one lesson.
+The launcher exports the shared gallery shell and its directory introductions with the serverless directory builder. At runtime Rust serves those files, while the shell uses its browser Worker for catalog navigation and explanations. Rust executes the six native lesson functions. Their original stylesheets, initial Data and frame Inspector use the same resources as the other galleries. Re-run the launcher after editing an example.
 
-## How the lesson runs
+## Remote Source
 
-1. A GET opens a page with its own ID and the browser's Gramlot owner cookie.
-2. The browser posts a source/main envelope to /gramlot/rpc. Rust calls the page's main function, serializes its elements with quick-xml and returns the initial Data companion from gramlot-examples.
-3. The select writes catalog.record_id. The remote declaration on the details section sends source/details with that record ID. The page registers the handler in its sources list. Both successful responses carry the request ID, sourceFormat set to xml, and the XML document in value.
-4. Closing the page releases its registration. An unknown fragment returns not_found and an invalid record returns application_error. An unknown, closed, expired or unowned page returns page_expired.
+The original remote-record example is available at [/pages/04-rpc/02-remote_data/01-remote](http://127.0.0.1:8049/pages/04-rpc/02-remote_data/01-remote). Rust answers source/main with the initial page and Data, and source/details with the requested record. The adapter isolates open pages by browser, expires unused sessions and releases them on close. The implemented RPC profile covers XML Source and the string parameters of this example.
 
-The first adapter covers XML Source and the string parameters used by this lesson. Data endpoints and general decoding of typed TYTX parameters are outside this increment. The gallery is a separate Cargo binary. Applications can mount their own pages with the library's router.
+## Verify
 
-## Repeat the browser check
-
-With the gallery running and Playwright available in the examples checkout, run the following command. Set CHROME to a Chromium executable to use an existing browser installation.
+With the gallery running and Playwright installed in the examples checkout, run:
 
 ```sh
 node "$GRAMLOT_EXAMPLES/scripts/verify_rust_gallery.mjs" http://127.0.0.1:8049/
+node "$GRAMLOT_EXAMPLES/scripts/verify_rust_remote.mjs" http://127.0.0.1:8049/
 ```
 
-The check opens the gallery, compares each Code tab with the original file and follows the requests while switching records. It also exercises an invalid record, a missing Source, a malformed parameter object, page closure and isolation between two browser sessions.
+The first check opens all six lessons and compares their code tabs with the originals. The second exercises remote updates, invalid records, session isolation and close. Set CHROME to an existing Chromium executable if needed.

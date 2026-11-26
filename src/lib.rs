@@ -36,6 +36,8 @@ pub struct Page {
 struct Runtime {
     html: String,
     files: HashMap<String, PathBuf>,
+    #[serde(default)]
+    templates: HashMap<String, String>,
 }
 
 struct Session {
@@ -135,7 +137,9 @@ async fn open_page(State(host): Shared, headers: HeaderMap, path: &'static str) 
         response_headers,
         Html(
             host.runtime
-                .html
+                .templates
+                .get(path)
+                .unwrap_or(&host.runtime.html)
                 .replace("__GRAMLOT_PAGE_ID__", &id)
                 .replace("__GRAMLOT_NONCE__", &token::<16>())
                 .replace("__GRAMLOT_PAGE_TITLE__", &title),
@@ -250,6 +254,8 @@ async fn asset(State(host): Shared, OriginalUri(uri): OriginalUri) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mime = match file.extension().and_then(|ext| ext.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("webmanifest") => "application/manifest+json",
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("json") => "application/json",
