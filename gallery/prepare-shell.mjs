@@ -29,7 +29,8 @@ try {
     const profiles = {};
     const routes = [];
     async function prepareCatalogue(key, title, catalogRoot, sources) {
-        const mount = key === 'gallery' ? '' : key + '/';
+        // Every catalogue has its own mount, as on the Python and Node hosts: Base is /gallery/.
+        const mount = key + '/';
         const directory = join(stage, key);
         const pages = join(directory, 'pages');
         await mkdir(pages, {recursive:true});
@@ -63,7 +64,7 @@ try {
                 const route = 'pages/' + family.folder + '/' + lesson.folder;
                 const dest = join(directory, route);
                 const pythonOnly = lesson.requires?.includes('python');
-                const url = '/' + (store ? '' : mount) + route + (pythonOnly ? '/index.html' : '');
+                const url = '/' + mount + route + (pythonOnly ? '/index.html' : '');
                 lessonUrls.set(route, url);
                 await mkdir(dirname(dest), {recursive:true});
                 for (const ext of pythonOnly ? ['.py'] : ['.rs','.json']) await copyFile(base + ext, dest + ext);
@@ -134,9 +135,11 @@ try {
                     profiles[url] = {websocketUrl:'/gramlot/store', devices:lesson.key === 'ai-02' ? ['desktop','tablet'] : [], css:Object.keys(resources).filter(k=>k.endsWith('.css')), js, resources};
                     continue;
                 }
+                // The URL mount and the source folder differ for Base: map each companion to its file.
+                const resources = Object.fromEntries([...(existsSync(base+'.css') ? [[url+'.css',base+'.css']] : []), ...js.map(r => [r.url,base + r.url.slice(url.length)])]);
                 profiles[url] = {devices:module.Page.devices, locale:module.Page.locale,
                     timeZone:module.Page.timeZone, collections:(module.Page.gramlots ?? []).map(c=>c.name),
-                    css:[...(module.Page.css ?? []), ...(existsSync(base+'.css') ? [url+'.css'] : [])], js};
+                    css:[...(module.Page.css ?? []), ...(existsSync(base+'.css') ? [url+'.css'] : [])], js, resources};
             }
             if (store) {
                 // Nested family pages have their own routes, outside the lesson navigation.
@@ -146,7 +149,7 @@ try {
                     const info = JSON.parse(await read(join(folder, stem + '.json')));
                     if (info.catalogued !== false) continue;
                     await copyFile(join(folder, stem + '.json'), join(pages, family.folder, stem + '.json'));
-                    const route = '/pages/' + family.folder + '/' + stem;
+                    const route = '/' + mount + 'pages/' + family.folder + '/' + stem;
                     routes.push('lesson!(' + [route, info.title, join(folder, file)].map(v=>JSON.stringify(v)).join(', ') + ', None, false)');
                     profiles[route] = {websocketUrl:'/gramlot/store', css:[], js:[]};
                 }

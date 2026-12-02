@@ -22,7 +22,7 @@ async def verify(base):
         return json.loads(config)['config']['pageId']
 
     chat = open_page('/advanced_gallery/pages/92-chat/01-echo')
-    order = open_page('/pages/90-page_store/01_bidirectional')
+    order = open_page('/gallery/pages/90-page_store/01_bidirectional')
     cookie = '; '.join(f'{c.name}={c.value}' for c in cookies)
     url = f'ws://{urlsplit(base).netloc}/gramlot/store?pageId={chat}'
     async with connect(url, origin=base, additional_headers={'Cookie': cookie}, max_size=16 << 20) as socket:
