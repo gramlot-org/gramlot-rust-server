@@ -14,7 +14,7 @@ required-features = ["tree"]
 
 [dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
-genro-toolbox = { path = "../../genro_ng/meta-genro-modules/sub-projects/genro-toolbox/rs" }
+genro-toolbox = "0.1"
 gramlot-tree = { path = "tree", optional = true }
 axum = { version = "0.8", features = ["ws"] }
 genro-bag = "*"
