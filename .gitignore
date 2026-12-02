@@ -3,3 +3,6 @@
 /gallery/Cargo.lock
 /gallery/target/
 /node_modules/
+__pycache__/
+*.py[cod]
+.DS_Store
