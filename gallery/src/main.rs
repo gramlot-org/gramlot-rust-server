@@ -15,9 +15,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .nth(1)
             .ok_or("expected prepared runtime.json")?,
     );
-    let router = gramlot_rust_server::router(&runtime, gallery::pages())?;
+    let router = gramlot_rust_server::router_with_stores(&runtime, gallery::pages())?;
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "8049".into()).parse()?;
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let listener = TcpListener::bind((host.as_str(), port)).await?;
     println!("Gramlot Rust gallery: http://{}", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())

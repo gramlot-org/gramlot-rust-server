@@ -1,10 +1,15 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+if [ -z "${GRAMLOT_JS:-}" ]; then
+    GRAMLOT_JS=$(node -p "require('node:path').dirname(require('node:path').dirname(require.resolve('@gramlot/gramlot/runtime')))")
+fi
+export GRAMLOT_JS
 export GRAMLOT_EXAMPLES="$(cd "${GRAMLOT_EXAMPLES:-../gramlot-examples}" && pwd)"
 runtime="${CARGO_TARGET_DIR:-$PWD/target}/gramlot-gallery"
 mkdir -p "$runtime"
 node gallery/prepare-shell.mjs "$GRAMLOT_EXAMPLES" "$runtime/shell"
+export GRAMLOT_GALLERY_CATALOG="$runtime/catalog.json"
 export GRAMLOT_GALLERY_ROUTES="$runtime/routes.rs"
-node prepare.mjs "${GRAMLOT_JS:-../gramlot/js}" "$runtime" "$GRAMLOT_EXAMPLES"
+node prepare.mjs "$GRAMLOT_JS" "$runtime" "$GRAMLOT_EXAMPLES"
 exec cargo run --manifest-path gallery/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-$PWD/target}" -- "$runtime/runtime.json"

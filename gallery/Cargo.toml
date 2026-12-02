@@ -5,8 +5,19 @@ version = "0.0.0"
 publish = false
 
 [dependencies]
-gramlot-rust-server = { path = ".." }
+gramlot-rust-server = { path = "..", features = ["tree"] }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+base64 = "0.22"
+getrandom = "0.4"
+asqueel = { path = "../../../asqueel/asqueel-rs" }
+postgres = { version = "0.19", features = ["with-chrono-0_4"] }
+chrono = "0.4"
+rust_decimal = { version = "1", default-features = false, features = ["db-postgres"] }
+genro-bag = "*"
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.10"
+
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system", "network", "disk"] }
