@@ -1,7 +1,7 @@
 [package]
 name = "gramlot-rust-gallery"
 edition = "2021"
-version = "0.0.0"
+version = "0.5.0"
 publish = false
 
 [dependencies]
@@ -12,11 +12,11 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 base64 = "0.22"
 getrandom = "0.4"
-asqueel = { path = "../../../asqueel/asqueel-rs" }
+asqueel = "0.10"
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }
 chrono = "0.4"
 rust_decimal = { version = "1", default-features = false, features = ["db-postgres"] }
-genro-bag = "*"
+genro-bag = "0.1"
 ureq = { version = "3", features = ["json"] }
 sha2 = "0.10"
 
