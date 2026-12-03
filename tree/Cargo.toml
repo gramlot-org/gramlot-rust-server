@@ -1,8 +1,10 @@
 [package]
 name = "gramlot-tree"
-version = "0.0.0"
+version = "0.5.0"
 edition = "2021"
-publish = false
+license = "Apache-2.0"
+description = "Child methods of gramlot-rust-server page recipes, made from the Gramlot builder vocabulary"
+repository = "https://github.com/gramlot-org/gramlot-rust-server"
 
 [lib]
 proc-macro = true
