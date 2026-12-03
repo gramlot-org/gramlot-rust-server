@@ -1,9 +1,13 @@
 [package]
 name = "gramlot-rust-server"
-version = "0.0.0"
+version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
-publish = false
+description = "Rust server for Gramlot pages: native Rust page recipes, Data Bags and PageStore"
+repository = "https://github.com/gramlot-org/gramlot-rust-server"
+readme = "README.md"
+# The gallery tools and the browser tests need sibling checkouts. They stay in the repository.
+exclude = [".github/", "tests/", "package.json", "prepare.mjs", "run-gallery", "site-collections.mjs"]
 
 [features]
 tree = ["dep:gramlot-tree"]
@@ -15,9 +19,9 @@ required-features = ["tree"]
 [dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
 genro-toolbox = "0.1"
-gramlot-tree = { path = "tree", optional = true }
+gramlot-tree = { version = "0.5.0", path = "tree", optional = true }
 axum = { version = "0.8", features = ["ws"] }
-genro-bag = "*"
+genro-bag = "0.1"
 quick-xml = "0.41"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

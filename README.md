@@ -4,7 +4,7 @@ A local HTTP adapter for pages authored in Rust. The gallery displays the common
 
 Each page can register its own named Source functions and data endpoints. The reusable Rust Bag preserves node order, attributes and nested Bags in TYTX responses. In a recipe, pass a native Bag or a JSON object or array directly to `kw!`. The adapter encodes it once for the JS TYTX reader.
 
-Enable the `tree` feature and import `Pane`. A component method appends a child and returns a handle for adding its descendants. The method names come from the Gramlot, HTML and SVG vocabularies selected by `GRAMLOT_JS`.
+Enable the `tree` feature and import `Pane`. A component method appends a child and returns a handle for adding its descendants. The method names come from the Gramlot, HTML and SVG vocabularies. The `gramlot-tree` crate carries them in `tree/tree.json`, from the Gramlot core release with the same MAJOR.MINOR, so the build needs no Node.js. Set `GRAMLOT_JS` to read the vocabularies from a Gramlot core checkout instead.
 
 ```rust
 use gramlot_rust_server::{kw, recipe::{El, Pane}};
@@ -49,7 +49,7 @@ The **PageStore and WebSocket** gallery family contains four Rust lessons. Start
 
 Each open page gets its own server Bag. A Rust lesson declares a `PAGE_STORE` factory, initializes its Bag and registers controllers for data paths or subscriptions for named topics. The host mounts these factories with `router_with_stores`. The bootstrap passes `websocketUrl` to the standard browser runtime. Snapshots, changes, publications and the XML response to `main` travel through that connection. Connected frames and windows share their primary page’s socket. Publications to a different page require the same owner. The customer lesson returns its result to the originating browser page.
 
-The adapter uses the local `genro-bag` crate from `../../genro_ng/meta-genro-modules/sub-projects/genro-bag-rs`, relative to this repository. Use the Gramlot JS checkout with XML recipes and the per-page `openPage` option `websocketUrl`. Ordinary HTTP pages can still return initial Data from `main` and retain application state in `PageState`.
+The adapter uses the `genro-bag` crate from crates.io. Use the Gramlot JS checkout with XML recipes and the per-page `openPage` option `websocketUrl`. Ordinary HTTP pages can still return initial Data from `main` and retain application state in `PageState`.
 
 ## Verify
 
@@ -100,3 +100,13 @@ The browser test starts a temporary Rust gallery and loopback providers. It cove
 GRAMLOT_EXAMPLES="$EXAMPLES" GRAMLOT_DOCS_ROOT="$CORE/docs_llm" node tests/advanced_chat_browser.mjs "$GALLERY_BIN" "$GALLERY_RUNTIME"
 python tests/pagestore_stream.py http://127.0.0.1:8049
 ```
+
+## Release
+
+The MAJOR and MINOR of the version are those of the Gramlot core. Before a release, write `tree/tree.json` again from that core, with its `js` dependencies installed and its runtime built:
+
+```sh
+node tree/grammar.mjs /path/to/gramlot/js tree/tree.json
+```
+
+Set the same version in `Cargo.toml`, `tree/Cargo.toml` and `gallery/Cargo.toml`, add its section to `CHANGELOG.md`, and push the tag `vX.Y.Z` on `main`. The `Publish to crates.io` workflow publishes `gramlot-tree`, then `gramlot-rust-server`.

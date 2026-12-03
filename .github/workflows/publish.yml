@@ -1,0 +1,66 @@
+name: Publish to crates.io
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'gramlot-org/gramlot-rust-server'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+      url: https://crates.io/crates/gramlot-rust-server
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version of the two crates
+        run: |
+          for manifest in Cargo.toml tree/Cargo.toml; do
+            version=$(cargo metadata --no-deps --format-version 1 --manifest-path "$manifest" | jq -r '.packages[0].version')
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME is not v$version of $manifest"; exit 1; }
+          done
+      # Before crates.io: a tag without its CHANGELOG.md section stops here.
+      - name: Extract the changelog section of the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next}
+            on && /^## \[/ {exit} on {print}' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md" || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+      # Trusted Publishing: crates.io gives a short-lived token to this workflow.
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # gramlot-rust-server depends on gramlot-tree: publish gramlot-tree first.
+      - run: cargo publish --manifest-path tree/Cargo.toml
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  github-release:
+    needs: publish
+    if: github.repository == 'gramlot-org/gramlot-rust-server'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Create the GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          gh release create '${{ github.ref_name }}' \
+            --repo='${{ github.repository }}' \
+            --title='gramlot-rust-server ${{ github.ref_name }}' \
+            --notes-file=release-notes.md

@@ -1,0 +1,49 @@
+name: Tests
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Without GRAMLOT_JS the build uses tree/tree.json, as a build from crates.io does.
+      - run: cargo test --features tree
+      - run: cargo package --manifest-path tree/Cargo.toml
+
+  vocabulary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the newest Gramlot core tag with the MAJOR.MINOR of the crate
+        id: core
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --manifest-path tree/Cargo.toml | jq -r '.packages[0].version')
+          range="${version%.*}"
+          tag=$(git ls-remote --tags --refs --sort=-v:refname https://github.com/gramlot-org/gramlot.git "v$range.*" | head -1 | sed 's|.*refs/tags/||')
+          test -n "$tag" || { echo "No Gramlot core tag v$range.*"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: gramlot-org/gramlot
+          ref: ${{ steps.core.outputs.tag }}
+          path: gramlot-core
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the Gramlot core runtime
+        working-directory: gramlot-core/js
+        run: |
+          npm ci
+          npm run build
+      - name: Compare tree/tree.json with the vocabulary of ${{ steps.core.outputs.tag }}
+        run: |
+          node tree/grammar.mjs "$PWD/gramlot-core/js" "$RUNNER_TEMP/tree.json"
+          cmp tree/tree.json "$RUNNER_TEMP/tree.json" || { echo "tree/tree.json is not the vocabulary of ${{ steps.core.outputs.tag }}"; exit 1; }
