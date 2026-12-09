@@ -132,12 +132,12 @@ try {
                     const languages = {rs:'Rust', xml:'XML', txt:'Text', json:'JSON'};
                     for (const file of files) entry.sourceFiles.push({name:basename(file), language:languages[file.split('.').at(-1)], content:await read(file)});
                     const resources = Object.fromEntries([...(existsSync(base+'.css') ? [[url+'.css',base+'.css']] : []), ...js.map(r => [r.url,base + r.url.slice(url.length)])]);
-                    profiles[url] = {websocketUrl:'/gramlot/store', devices:lesson.key === 'ai-02' ? ['desktop','tablet'] : [], css:Object.keys(resources).filter(k=>k.endsWith('.css')), js, resources};
+                    profiles[url] = {websocketUrl:'/gramlot/store', css:Object.keys(resources).filter(k=>k.endsWith('.css')), js, resources};
                     continue;
                 }
                 // The URL mount and the source folder differ for Base: map each companion to its file.
                 const resources = Object.fromEntries([...(existsSync(base+'.css') ? [[url+'.css',base+'.css']] : []), ...js.map(r => [r.url,base + r.url.slice(url.length)])]);
-                profiles[url] = {devices:module.Page.devices, locale:module.Page.locale,
+                profiles[url] = {locale:module.Page.locale,
                     timeZone:module.Page.timeZone, collections:(module.Page.gramlots ?? []).map(c=>c.name),
                     css:[...(module.Page.css ?? []), ...(existsSync(base+'.css') ? [url+'.css'] : [])], js, resources};
             }
