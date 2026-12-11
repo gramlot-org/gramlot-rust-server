@@ -203,7 +203,9 @@ async fn open_page(State(host): Shared, headers: HeaderMap, path: &'static str) 
     if sessions.len() >= 1000 {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let id = token::<24>();
+    let Ok(id) = genro_toolbox::get_uuid() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     let cookie = owner(&headers);
     let owner = cookie.map(str::to_owned).unwrap_or_else(token::<24>);
     let mut response_headers = HeaderMap::new();
