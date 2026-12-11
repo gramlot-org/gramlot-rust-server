@@ -111,11 +111,47 @@ struct Session {
     seen: Instant,
 }
 
+/// A page expires `PAGE_TTL` after its last use: opening it and the end of every call that names it
+/// for its owner renew it. A page with a call in progress does not expire (GC-230 §010).
 struct Host {
     runtime: Runtime,
     pages: HashMap<&'static str, Page>,
     stores: HashMap<&'static str, page_store::Factory>,
     sessions: Mutex<HashMap<String, Session>>,
+    /// The number of calls in progress of each page. Lock it only while `sessions` is locked, or alone.
+    page_calls: Mutex<HashMap<String, usize>>,
+}
+
+impl Host {
+    /// True when the page of `session` has expired: its last use is `PAGE_TTL` ago or more and no call
+    /// of the page is in progress (GC-230 §010).
+    pub(crate) fn page_expired(&self, page_id: &str, session: &Session) -> bool {
+        session.seen.elapsed() >= PAGE_TTL && !self.page_calls.lock().unwrap().contains_key(page_id)
+    }
+}
+
+/// The `finally` block of `run` in the reference server. It runs when the call ends, also when the
+/// call is dropped. It ends the call of the page and renews the page if the page is still open.
+struct Finally<'a> {
+    host: &'a Host,
+    page_id: String,
+}
+
+impl Drop for Finally<'_> {
+    fn drop(&mut self) {
+        let mut sessions = self.host.sessions.lock().unwrap();
+        let mut page_calls = self.host.page_calls.lock().unwrap();
+        let calls = page_calls
+            .remove(&self.page_id)
+            .expect("a call in progress")
+            - 1;
+        if calls > 0 {
+            page_calls.insert(self.page_id.clone(), calls);
+        }
+        if let Some(current) = sessions.get_mut(&self.page_id) {
+            current.seen = Instant::now();
+        }
+    }
 }
 
 type Shared = State<Arc<Host>>;
@@ -156,6 +192,7 @@ pub fn router_with_stores(
         stores,
         pages: registry,
         sessions: Mutex::default(),
+        page_calls: Mutex::default(),
     };
     Ok(routes
         .route("/gramlot/rpc", post(rpc))
@@ -199,7 +236,7 @@ async fn open_page(State(host): Shared, headers: HeaderMap, path: &'static str) 
         None
     };
     let mut sessions = host.sessions.lock().unwrap();
-    sessions.retain(|_, session| session.seen.elapsed() < PAGE_TTL);
+    sessions.retain(|page_id, session| !host.page_expired(page_id, session));
     if sessions.len() >= 1000 {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -288,15 +325,27 @@ async fn dispatch(
     request: Value,
 ) -> Result<Json<Value>, StatusCode> {
     let field = |key: &str| request[key].as_str().ok_or(StatusCode::BAD_REQUEST);
-    let (id, page_id, kind, name) = (
-        field("id")?,
-        field("pageId")?,
-        field("contentType")?,
-        field("name")?,
-    );
+    let kind = field("contentType")?;
+    field("id")?;
+    field("pageId")?;
+    field("name")?;
     if !matches!(kind, "source" | "data" | "upload") || !request["params"].is_object() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    run(host, headers, &request).await
+}
+
+/// Run a checked request on a page of its owner that has not expired: the value of the response.
+/// While the call is in progress the page does not expire. The end of the call renews the page,
+/// whatever the outcome of the method; any other call renews nothing (GC-230 §010).
+async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<Json<Value>, StatusCode> {
+    let field = |key: &str| request[key].as_str().expect("checked by dispatch");
+    let (id, page_id, kind, name) = (
+        field("id"),
+        field("pageId"),
+        field("contentType"),
+        field("name"),
+    );
     let error = |code, class, message: String| {
         Json(json!({
             "id": id, "contentType": kind, "error": {"code": code, "name": class, "message": message}
@@ -305,7 +354,7 @@ async fn dispatch(
     let (path, state) = {
         let mut sessions = host.sessions.lock().unwrap();
         let full = if kind == "upload" && name == "prepare" {
-            sessions.retain(|_, page| page.seen.elapsed() < PAGE_TTL);
+            sessions.retain(|page_id, page| !host.page_expired(page_id, page));
             sessions
                 .values_mut()
                 .map(|page| {
@@ -319,7 +368,7 @@ async fn dispatch(
         };
         let Some(session) = sessions
             .get_mut(page_id)
-            .filter(|s| Some(s.owner.as_str()) == owner(&headers) && s.seen.elapsed() < PAGE_TTL)
+            .filter(|s| Some(s.owner.as_str()) == owner(headers) && !host.page_expired(page_id, s))
         else {
             return Ok(error(
                 "page_expired",
@@ -327,9 +376,10 @@ async fn dispatch(
                 "Unknown or expired page".into(),
             ));
         };
-        session.seen = Instant::now();
         if kind == "upload" {
+            // The upload control runs while `sessions` is locked: the call starts and ends here.
             if full {
+                session.seen = Instant::now();
                 return Ok(error(
                     "application_error",
                     "UploadError",
@@ -344,14 +394,41 @@ async fn dispatch(
                 name,
                 &request["params"],
             );
+            session.seen = Instant::now();
             return Ok(match result {
                 Ok(value) => Json(json!({"id":id,"contentType":kind,"value":value})),
                 Err(message) => error("application_error", "UploadError", message),
             });
         }
+        *host
+            .page_calls
+            .lock()
+            .unwrap()
+            .entry(page_id.into())
+            .or_default() += 1;
         (session.path, session.state.clone())
     };
-    let page = &host.pages[path];
+    let _finally = Finally {
+        host,
+        page_id: page_id.into(),
+    };
+    run_call(&host.pages[path], state, request).await
+}
+
+/// Run the fragment or endpoint of the request on the page of `path`. `name` is `main`, a source
+/// of the page or a data endpoint of the page.
+async fn run_call(
+    page: &Page,
+    state: PageState,
+    request: &Value,
+) -> Result<Json<Value>, StatusCode> {
+    let field = |key: &str| request[key].as_str().expect("checked by dispatch");
+    let (id, kind, name) = (field("id"), field("contentType"), field("name"));
+    let error = |code, class, message: String| {
+        Json(json!({
+            "id": id, "contentType": kind, "error": {"code": code, "name": class, "message": message}
+        }))
+    };
     if kind == "data" {
         let Some(endpoint) = page.endpoints.iter().find(|method| method.name == name) else {
             return Ok(error(
@@ -440,5 +517,151 @@ async fn asset(State(host): Shared, OriginalUri(uri): OriginalUri) -> Response {
     match tokio::fs::read(file).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    const PATH: &str = "/wait";
+    const OWNER: &str = "owner-1";
+
+    /// The channels of the `wait` endpoint: it tells the test that it started, then waits for the test.
+    #[derive(Default)]
+    struct Gate(Option<(tokio::sync::oneshot::Sender<()>, mpsc::Receiver<()>)>);
+
+    fn wait(state: &PageState, _: &Value) -> Result<bag::DataValue, String> {
+        let (started, release) = state.with(|gate: &mut Gate| gate.0.take()).expect("gate");
+        started.send(()).unwrap();
+        release.recv().unwrap();
+        Ok(json!("done").into())
+    }
+
+    static ENDPOINTS: [Endpoint; 1] = [Endpoint::new("wait", wait)];
+
+    fn host() -> Arc<Host> {
+        let page = Page {
+            path: PATH,
+            title: "Wait".into(),
+            main: Vec::new,
+            data: None,
+            sources: &[],
+            endpoints: &ENDPOINTS,
+            uploads: &[],
+        };
+        Arc::new(Host {
+            runtime: Runtime {
+                html: String::new(),
+                files: HashMap::new(),
+                templates: HashMap::new(),
+            },
+            pages: HashMap::from([(PATH, page)]),
+            stores: HashMap::new(),
+            sessions: Mutex::default(),
+            page_calls: Mutex::default(),
+        })
+    }
+
+    fn headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let cookie = format!("gramlot_owner={OWNER}");
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        headers
+    }
+
+    /// Open a page and start a call of `wait` on it. Return the page id, the call and the
+    /// sender that ends the call.
+    async fn start_call(
+        host: &Arc<Host>,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<Result<Json<Value>, StatusCode>>,
+        mpsc::Sender<()>,
+    ) {
+        let page_id = "page-1".to_owned();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let state = PageState::default();
+        state.with(|gate: &mut Gate| gate.0 = Some((started_tx, release_rx)));
+        host.sessions.lock().unwrap().insert(
+            page_id.clone(),
+            Session {
+                chat_files: None,
+                state,
+                store: None,
+                channel: None,
+                uploads: HashMap::new(),
+                path: PATH,
+                owner: OWNER.into(),
+                seen: Instant::now(),
+            },
+        );
+        let request = json!({"id": "1", "pageId": page_id, "contentType": "data", "name": "wait", "params": {}});
+        let call = tokio::spawn({
+            let host = host.clone();
+            async move { dispatch(&host, &headers(), request).await }
+        });
+        started_rx.await.unwrap();
+        (page_id, call, release_tx)
+    }
+
+    /// Move the last use of the page `PAGE_TTL` into the past.
+    fn age(host: &Host, page_id: &str) {
+        let mut sessions = host.sessions.lock().unwrap();
+        let session = sessions.get_mut(page_id).unwrap();
+        session.seen = Instant::now().checked_sub(PAGE_TTL).unwrap();
+    }
+
+    /// Opening a page removes the expired pages.
+    async fn prune(host: &Arc<Host>) {
+        open_page(State(host.clone()), headers(), PATH).await;
+    }
+
+    #[tokio::test]
+    async fn a_call_longer_than_the_ttl_keeps_the_page() {
+        let host = host();
+        let (page_id, call, release) = start_call(&host).await;
+        age(&host, &page_id);
+        prune(&host).await;
+        assert!(host.sessions.lock().unwrap().contains_key(&page_id));
+        release.send(()).unwrap();
+        let reply = call.await.unwrap().unwrap();
+        assert_eq!(reply.0["value"], json!("done"));
+        assert!(host.page_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_page_expires_ttl_after_the_end_of_the_call() {
+        let host = host();
+        let (page_id, call, release) = start_call(&host).await;
+        let before_end = Instant::now();
+        release.send(()).unwrap();
+        let reply = call.await.unwrap().unwrap();
+        assert_eq!(reply.0["value"], json!("done"));
+        let seen = host.sessions.lock().unwrap()[&page_id].seen;
+        assert!(seen >= before_end);
+        prune(&host).await;
+        assert!(host.sessions.lock().unwrap().contains_key(&page_id));
+        age(&host, &page_id);
+        prune(&host).await;
+        assert!(!host.sessions.lock().unwrap().contains_key(&page_id));
+    }
+
+    #[tokio::test]
+    async fn a_close_during_a_call_closes_the_page() {
+        let host = host();
+        let (page_id, call, release) = start_call(&host).await;
+        let body = Bytes::from(json!({"pageId": page_id}).to_string());
+        let closed = close(State(host.clone()), headers(), body).await.unwrap();
+        assert_eq!(closed.0, json!({"ok": true}));
+        assert!(!host.sessions.lock().unwrap().contains_key(&page_id));
+        release.send(()).unwrap();
+        let reply = call.await.unwrap().unwrap();
+        assert_eq!(reply.0["value"], json!("done"));
+        assert!(!host.sessions.lock().unwrap().contains_key(&page_id));
+        assert!(host.page_calls.lock().unwrap().is_empty());
     }
 }

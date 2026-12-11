@@ -369,7 +369,7 @@ fn attach(host: &Host, owner: &str, id: &str, channel: &Channel) -> bool {
     let mut pages = host.sessions.lock().unwrap();
     let Some(page) = pages
         .get_mut(id)
-        .filter(|p| p.store.is_some() && p.owner == owner && p.seen.elapsed() < PAGE_TTL)
+        .filter(|p| p.store.is_some() && p.owner == owner && !host.page_expired(id, p))
     else {
         return false;
     };
@@ -450,7 +450,7 @@ async fn serve(
             let mut pages = host.sessions.lock().unwrap();
             let Some(primary) = pages
                 .get_mut(&root)
-                .filter(|p| attached(p, &channel) && p.seen.elapsed() < PAGE_TTL)
+                .filter(|p| attached(p, &channel) && !host.page_expired(&root, p))
             else {
                 break;
             };
@@ -468,7 +468,7 @@ async fn serve(
                 channel.send(json!({"op":"closed"}), &id);
                 continue;
             };
-            if !attached(page, &channel) || page.seen.elapsed() >= PAGE_TTL {
+            if !attached(page, &channel) || host.page_expired(&id, page) {
                 break;
             }
             page.seen = Instant::now();
@@ -632,7 +632,7 @@ fn validate_publication<'a>(
         .lock()
         .unwrap()
         .get(target)
-        .is_some_and(|p| p.owner == owner && p.seen.elapsed() < PAGE_TTL && p.store.is_some())
+        .is_some_and(|p| p.owner == owner && !host.page_expired(target, p) && p.store.is_some())
     {
         return Err(
             json!({"code":"page_expired","name":"PageExpired","message":"Unknown or expired page"}),
@@ -653,7 +653,7 @@ fn publish(
         let mut pages = host.sessions.lock().unwrap();
         let page = pages
             .get_mut(target)
-            .filter(|p| p.owner == owner && p.seen.elapsed() < PAGE_TTL)
+            .filter(|p| p.owner == owner && !host.page_expired(target, p))
             .ok_or("Page expired")?;
         page.seen = Instant::now();
         (
@@ -681,7 +681,7 @@ fn publish(
     for result in publications {
         let destination = pages
             .get(&result.page_id)
-            .filter(|p| p.owner == owner && p.seen.elapsed() < PAGE_TTL)
+            .filter(|p| p.owner == owner && !host.page_expired(&result.page_id, p))
             .and_then(|p| p.channel.as_ref())
             .ok_or("Recipient disconnected")?;
         let message = json!({"op":"publish","topic":result.topic,"metadata":{"pageId":target},
