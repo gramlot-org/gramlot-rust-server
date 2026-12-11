@@ -40,7 +40,6 @@ class BootstrapServer extends GramlotServer {
                 if (!descriptor) throw new Error('Unknown collection ' + name);
                 return descriptor;
             });
-            static devices = profile?.devices ?? [];
             static locale = profile?.locale;
             static timeZone = profile?.timeZone;
         };
