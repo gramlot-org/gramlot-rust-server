@@ -15,7 +15,7 @@ import time
 from unittest.mock import patch
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 
-from genro_bag import Bag
+from gramlot.documents import read_answer
 from gramlot_py_server.gallery.base.service import create_database
 import psycopg
 from db_select_parity import private_cluster
@@ -32,7 +32,8 @@ def endpoint(url, lesson):
         body = dict(id="test", pageId=config["pageId"], contentType="data", name=name, params=params)
         request = Request(url + config["rpcUrl"], data=json.dumps(body).encode(),
                           headers={"Content-Type": "application/json"})
-        return json.load(http.open(request, timeout=300))
+        # The JSONL answer: the envelope line, then one .tytxl block for each Bag.
+        return read_answer(http.open(request, timeout=300).read().decode())
     return call
 
 def seed_invoices(dsn):
@@ -77,9 +78,9 @@ def check(url, fixture):
             return page.load_rows(limit)
     for limit in module.ROW_LIMITS:
         expected = invoice_rows(str(limit))
-        reply = call("load_rows",limit=str(limit))
+        reply, blocks = call("load_rows",limit=str(limit))
         assert "error" not in reply, reply.get("error")
-        actual = Bag.from_tytx(reply["value"])
+        actual, = blocks
         assert list(actual.keys()) == list(expected.keys()) == ["rows","count","requested"]
         assert actual["count"] == expected["count"] and actual["requested"] == expected["requested"] == limit
         expected_rows = expected["rows"].get_nodes()
@@ -103,7 +104,7 @@ def check(url, fixture):
         try: invoice_rows(invalid)
         except ValueError as err: expected_message = str(err)
         else: raise AssertionError("Python accepted an invalid row limit")
-        assert call("load_rows",limit=invalid)["error"]["message"] == expected_message
+        assert call("load_rows",limit=invalid)[0]["error"]["message"] == expected_message
     print("Complete customer options for three conditions and all five rejected limits matched Python.", flush=True)
 
 if __name__ == "__main__":

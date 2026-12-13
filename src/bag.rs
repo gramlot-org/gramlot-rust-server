@@ -20,12 +20,17 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     registry
 });
 
+/// The TYTX registry of the server: Bag and the Source classes.
+pub(crate) fn registry() -> &'static Registry {
+    &REGISTRY
+}
+
 pub fn read_bag(text: &str) -> Result<NativeBag, String> {
     NativeBag::from_tytx(&REGISTRY, &text.into(), Transport::Json, true)
 }
 
 fn bag_text(bag: &NativeBag) -> Result<String, String> {
-    Ok(bag.to_tytx(&REGISTRY, Transport::Json, false)?.cast_str())
+    Ok(bag.to_tytx(&REGISTRY, Transport::Json)?.cast_str())
 }
 
 /// One parsed field of the Gramlot JSON envelope (no outer ::JS suffix).
@@ -116,12 +121,14 @@ pub(crate) fn wire_json(value: &Value) -> Value {
 }
 
 impl DataValue {
-    pub fn to_wire(&self) -> Value {
-        match self {
-            Self::EncodedBag(bag) => Value::String(bag.0.clone()),
-            Self::Json(value) => wire_json(value),
-            Self::Bag(bag) => Value::String(bag.to_tytx()),
-        }
+    /// The native value of an endpoint result: a Bag goes as a Bag block of the answer, a JSON value
+    /// as the `value` of the envelope.
+    pub fn to_native(&self) -> Result<NativeValue, String> {
+        Ok(match self {
+            Self::EncodedBag(bag) => NativeValue::Bag(read_bag(&bag.0)?),
+            Self::Bag(bag) => NativeValue::Bag(read_bag(&bag.to_tytx())?),
+            Self::Json(value) => NativeValue::from(value.clone()),
+        })
     }
 }
 

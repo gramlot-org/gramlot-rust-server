@@ -7,7 +7,7 @@ use syn::Ident;
 #[proc_macro]
 pub fn pane_methods(_: TokenStream) -> TokenStream {
     let mut methods = Tokens::new();
-    // XML keeps the local tag name; the reader selects the grammar of the parent node.
+    // A method keeps the local tag name; the builder selects the grammar of the parent node.
     let vocabulary: serde_json::Value =
         serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/tree.json"))).unwrap();
     for tag in vocabulary["tags"].as_array().unwrap() {
