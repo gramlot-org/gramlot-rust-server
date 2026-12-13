@@ -2,7 +2,7 @@
 
 A local HTTP adapter for pages authored in Rust. The gallery displays the common catalog lessons with a native Rust implementation. Navigation, search, settings, Inspector, lesson tabs and explanations use the shared gallery implementation. Each preview opens a Rust page and receives its Source as a Gramlot XML Recipe. The Code tab shows the complete `.rs` file that implements the selected lesson, with Rust syntax highlighting.
 
-Each page can register its own named Source functions and data endpoints. The reusable Rust Bag preserves node order, attributes and nested Bags in TYTX responses. In a recipe, pass a native Bag or a JSON object or array directly to `kw!`. The adapter encodes it once for the JS TYTX reader.
+Each page can register its own named Source functions and data endpoints. The reusable Rust Bag preserves node order, attributes and nested Bags in TYTX responses. Every RPC answer is one JSON Lines document (`application/jsonl`): an envelope line, then one `.tytxl` block for each Bag. In a recipe, pass a native Bag or a JSON object or array directly to `kw!`. The adapter encodes it once for the JS TYTX reader.
 
 Enable the `tree` feature and import `Pane`. A component method appends a child and returns a handle for adding its descendants. The method names come from the Gramlot, HTML and SVG vocabularies. The `gramlot-tree` crate carries them in `tree/tree.json`, from the Gramlot core release with the same MAJOR.MINOR, so the build needs no Node.js. Set `GRAMLOT_JS` to read the vocabularies from a Gramlot core checkout instead.
 
@@ -17,18 +17,18 @@ pub fn main() -> Vec<El> {
 }
 ```
 
-The shared `genro-toolbox` macro preserves keyword order and rejects duplicate names. Rust checks component method names. The Rust builder accepts named attributes and encodes native values as TYTX. It does not statically check individual attribute names or their types against each component signature. To exercise integer rows and the live binding in Chromium, set the paths below and run `node tests/textarea_attrs.mjs`.
+The shared `genro-toolbox` macro preserves keyword order and rejects duplicate names. Rust checks component method names. The Rust builder translates the Python `GramlotBuilder`: labels, singletons, menu slots, `_meta`, `ns`, frame accessors, `htmlEditor`, `markdownEditor` and `auth`. It sends the Source as a `.tytxl` block with native attribute values. It reads the element schema from `src/source_grammar.json`. It does not translate the validation of the Python builder. It does not statically check individual attribute names or their types against each component signature. To exercise integer rows and the live binding in Chromium, set the paths below and run `node tests/textarea_attrs.mjs`.
 
 `child.set_attrs(kw! { id: "updated" })` replaces only the named attributes and preserves
 existing descendants. A `frameGrid` accessor supports the same operation:
-`frame.grid().set_attrs(kw! { columnFilters: true })`. The XML reader applies accessor
-attributes to the composed node before appending its children. Pass a native
+`frame.grid().set_attrs(kw! { columnFilters: true })`. The builder applies accessor
+attributes to the composed node before it appends its children. Pass a native
 `genro_bag::Bag` using `AttrValue::try_from(bag)?` when it contains typed dates,
 decimals or nested Bags; their TYTX types survive the recipe boundary.
 
 ## Run the gallery
 
-Use a Rust toolchain with Cargo, Node.js 22.12 or newer, the XML-capable Gramlot JS build and a gramlot-examples checkout containing the Rust lessons. Build the gallery browser assets in the examples checkout (`npm install`, then `npm run build`). Install the build dependencies in this repository (`npm install --package-lock=false`). The directory exporter uses hosted runtime mode. Both the index and native lessons import the browser bundle and load themes from the same installed Gramlot core. Its XML reader renders native Rust lessons. The launcher resolves that installation from the build dependencies and rejects a different GRAMLOT_JS checkout.
+Use a Rust toolchain with Cargo, Node.js 22.12 or newer, a Gramlot JS build that reads `.tytxl` answers and a gramlot-examples checkout containing the Rust lessons. Build the gallery browser assets in the examples checkout (`npm install`, then `npm run build`). Install the build dependencies in this repository (`npm install --package-lock=false`). The directory exporter uses hosted runtime mode. Both the index and native lessons import the browser bundle and load themes from the same installed Gramlot core. It renders the `.tytxl` Source of the native Rust lessons. The launcher resolves that installation from the build dependencies and rejects a different GRAMLOT_JS checkout.
 
 ```sh
 export GRAMLOT_EXAMPLES=/path/to/gramlot-examples
@@ -41,15 +41,15 @@ The launcher exports the shared gallery shell and its directory introductions wi
 
 ## Remote Source
 
-The original remote-record example is available at [/gallery/pages/04-rpc/02-remote_data/01-remote](http://127.0.0.1:8049/gallery/pages/04-rpc/02-remote_data/01-remote). Rust answers source/main with the initial page and Data, and source/details with the requested record. The adapter isolates open pages by browser, expires unused sessions and releases them on close. The adapter also dispatches page-scoped data endpoints and the standard upload controls. Each upload requires a transfer-scoped grant for that page and owner. The HTTP receiver checks the target limit and declared size. Blocks are written to a temporary file on the server. Existing application upload targets receive the completed content within their declared limit. Closing the page releases its grants, records and attachments.
+The original remote-record example is available at [/gallery/pages/04-rpc/02-remote_data/01-remote](http://127.0.0.1:8049/gallery/pages/04-rpc/02-remote_data/01-remote). Rust answers source/main with the Source block only (`__blocks` 1), and source/details with the requested record. The adapter isolates open pages by browser, expires unused sessions and releases them on close. The adapter also dispatches page-scoped data endpoints and the standard upload controls. Each upload requires a transfer-scoped grant for that page and owner. The HTTP receiver checks the target limit and declared size. Blocks are written to a temporary file on the server. Existing application upload targets receive the completed content within their declared limit. Closing the page releases its grants, records and attachments.
 
 ## PageStore
 
 The **PageStore and WebSocket** gallery family contains four Rust lessons. Start with [Bidirectional Bag binding](http://127.0.0.1:8049/gallery/pages/90-page_store/01_bidirectional). Edit either quantity and leave the field to update both copies and the server total.
 
-Each open page gets its own server Bag. A Rust lesson declares a `PAGE_STORE` factory, initializes its Bag and registers controllers for data paths or subscriptions for named topics. The host mounts these factories with `router_with_stores`. The bootstrap passes `websocketUrl` to the standard browser runtime. Snapshots, changes, publications and the XML response to `main` travel through that connection. Connected frames and windows share their primary page’s socket. Publications to a different page require the same owner. The customer lesson returns its result to the originating browser page.
+Each open page gets its own server Bag. A Rust lesson declares a `PAGE_STORE` factory, initializes its Bag and registers controllers for data paths or subscriptions for named topics. The host mounts these factories with `router_with_stores`. The bootstrap passes `websocketUrl` to the standard browser runtime. Snapshots, changes, publications and the JSONL answer to `main` travel through that connection. Connected frames and windows share their primary page’s socket. Publications to a different page require the same owner. The customer lesson returns its result to the originating browser page.
 
-The adapter uses the `genro-bag` crate from crates.io. Use the Gramlot JS checkout with XML recipes and the per-page `openPage` option `websocketUrl`. Ordinary HTTP pages can still return initial Data from `main` and retain application state in `PageState`.
+The adapter uses the `genro-bag` crate from crates.io. Use a Gramlot JS checkout that reads `.tytxl` answers and the per-page `openPage` option `websocketUrl`. `main` sends no Data block; ordinary HTTP pages keep application state in `PageState`.
 
 ## Verify
 
@@ -107,6 +107,12 @@ The MAJOR and MINOR of the version are those of the Gramlot core. Before a relea
 
 ```sh
 node tree/grammar.mjs /path/to/gramlot/js tree/tree.json
+```
+
+Write `src/source_grammar.json` again from the Python builder of the same core. Use a Python environment with that core and its declared collections installed:
+
+```sh
+python tree/source_grammar.py tree/tree.json src/source_grammar.json
 ```
 
 Set the same version in `Cargo.toml`, `tree/Cargo.toml` and `gallery/Cargo.toml`, add its section to `CHANGELOG.md`, and push the tag `vX.Y.Z` on `main`. The `Publish to crates.io` workflow publishes `gramlot-tree`, then `gramlot-rust-server`.
