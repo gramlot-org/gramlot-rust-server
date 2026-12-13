@@ -7,6 +7,13 @@ of the Gramlot core.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `SourceReference::dom` and `SourceReference::dom_attr` are removed. A
+  reference has only the kind `node`, as in Gramlot core 0.6.0
+  (gramlot-org/gramlot#229). Pass `node_attr()` to the controller and get the
+  DOM element in the page with `gramlot.dom.getDomNode(node)`.
+
 ## [0.5.0] — 2026-12-03
 
 First release on crates.io, with the crate `gramlot-tree`.
