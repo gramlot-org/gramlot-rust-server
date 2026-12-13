@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "@gramlot/gramlot": "*",
+    "@gramlot/gramlot": "^0.6.0",
     "@gramlot/gramlot-serverless": "*"
   }
 }
