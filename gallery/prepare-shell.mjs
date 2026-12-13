@@ -123,13 +123,12 @@ try {
                     const shared = join(pkg, 'trials/chat');
                     const assistant = join(pkg, 'trials/visual_editor_chat');
                     const files = [join(shared, 'chat_ui.rs'), join(shared, 'conversation.rs')];
-                    if (lesson.key === 'chat-01') files.push(join(folder, 'order.grmt.xml'));
-                    else {
+                    if (lesson.key !== 'chat-01') {
                         files.push(join(shared, 'providers.rs'));
                         if (lesson.key === 'ai-01') files.push(join(shared, 'base_prompt.txt'), join(shared, 'anthropic_chat.tools.json'));
                         else files.push(join(assistant, 'documentation.rs'), join(assistant, 'documentation.json'), join(assistant, 'assistant.tools.json'));
                     }
-                    const languages = {rs:'Rust', xml:'XML', txt:'Text', json:'JSON'};
+                    const languages = {rs:'Rust', txt:'Text', json:'JSON'};
                     for (const file of files) entry.sourceFiles.push({name:basename(file), language:languages[file.split('.').at(-1)], content:await read(file)});
                     const resources = Object.fromEntries([...(existsSync(base+'.css') ? [[url+'.css',base+'.css']] : []), ...js.map(r => [r.url,base + r.url.slice(url.length)])]);
                     profiles[url] = {websocketUrl:'/gramlot/store', css:Object.keys(resources).filter(k=>k.endsWith('.css')), js, resources};

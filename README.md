@@ -1,6 +1,6 @@
 # Gramlot Rust server
 
-A local HTTP adapter for pages authored in Rust. The gallery displays the common catalog lessons with a native Rust implementation. Navigation, search, settings, Inspector, lesson tabs and explanations use the shared gallery implementation. Each preview opens a Rust page and receives its Source as a Gramlot XML Recipe. The Code tab shows the complete `.rs` file that implements the selected lesson, with Rust syntax highlighting.
+A local HTTP adapter for pages authored in Rust. The gallery displays the common catalog lessons with a native Rust implementation. Navigation, search, settings, Inspector, lesson tabs and explanations use the shared gallery implementation. Each preview opens a Rust page and receives its Source as a `.tytxl` block in the JSONL answer of `main`. The Code tab shows the complete `.rs` file that implements the selected lesson, with Rust syntax highlighting.
 
 Each page can register its own named Source functions and data endpoints. The reusable Rust Bag preserves node order, attributes and nested Bags in TYTX responses. Every RPC answer is one JSON Lines document (`application/jsonl`): an envelope line, then one `.tytxl` block for each Bag. In a recipe, pass a native Bag or a JSON object or array directly to `kw!`. The adapter encodes it once for the JS TYTX reader.
 

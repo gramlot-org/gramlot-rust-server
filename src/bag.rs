@@ -130,14 +130,6 @@ impl DataValue {
             Self::Json(value) => NativeValue::from(value.clone()),
         })
     }
-
-    pub fn to_wire(&self) -> Value {
-        match self {
-            Self::EncodedBag(bag) => Value::String(bag.0.clone()),
-            Self::Json(value) => wire_json(value),
-            Self::Bag(bag) => Value::String(bag.to_tytx()),
-        }
-    }
 }
 
 /// Labels are literal. Nest a Bag to create a branch, including an empty branch.

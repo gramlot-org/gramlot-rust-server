@@ -13,6 +13,7 @@ import time
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 
 import psycopg
+from gramlot.documents import read_answer
 from gramlot_py_server.gallery.base.service import create_database
 
 ROUTE = "/advanced_gallery/pages/81-asqueel/01-state_customers"
@@ -32,8 +33,10 @@ def compare(url):
         expected = provider.select(**params)
         assert [row[expected["identifier"]] for row in expected["rows"]] == ids, params
         request = dict(id=str(total), pageId=config["pageId"], name="dbSelect", contentType="data", params=params)
-        response = json.load(http.open(Request(url + config["rpcUrl"], data=json.dumps(request).encode(),
-                                              headers={"Content-Type": "application/json"})))
+        # The JSONL answer: the envelope line, and no block for a value that is not a Bag.
+        response, blocks = read_answer(http.open(Request(url + config["rpcUrl"], data=json.dumps(request).encode(),
+                                                         headers={"Content-Type": "application/json"})).read().decode())
+        assert blocks == [], (params, blocks)
         assert response == dict(id=str(total), contentType="data", value=expected), (params, response, expected)
         total += 1
         return expected
