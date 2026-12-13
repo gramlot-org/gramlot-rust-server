@@ -223,17 +223,13 @@ impl SourceReference {
         Self(uuid4_hex())
     }
     /// Python `GramlotBuilder.reference(node)`: `{"$gramlotRef": ref, "kind": "node"}`.
+    /// A reference has only the kind `node`: the page gets the DOM element with
+    /// `gramlot.dom.getDomNode(node)`.
     pub fn node_attr(&self) -> AttrValue {
         AttrValue::from(self.node())
     }
-    pub fn dom_attr(&self) -> AttrValue {
-        AttrValue::from(self.dom())
-    }
     pub fn node(&self) -> serde_json::Value {
         serde_json::json!({"$gramlotRef": self.0, "kind": "node"})
-    }
-    pub fn dom(&self) -> serde_json::Value {
-        serde_json::json!({"$gramlotRef": self.0, "kind": "dom"})
     }
 }
 
