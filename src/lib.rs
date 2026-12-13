@@ -79,6 +79,22 @@ impl Endpoint {
     }
 }
 
+/// The module name of the page file `path`, as Python `page_module_name` and JS `pageModuleName`
+/// (Gramlot core 32bf7631): `gramlot_page_` and the first 16 hex characters of the SHA-256 of the
+/// real absolute path without its extension (UTF-8, `/` separators). The Python, JavaScript and Rust
+/// files of one page give the same name, so the `resolver_module` of their resolvers is the same.
+pub fn page_module_name(path: &std::path::Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let real = std::fs::canonicalize(path)?;
+    let stem = real.with_extension("");
+    let stem = stem
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let digest = Sha256::digest(stem.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("gramlot_page_{}", &hex[..16]))
+}
+
 pub struct Source {
     pub name: &'static str,
     pub build: fn(&Value) -> Result<Vec<El>, String>,
@@ -808,5 +824,22 @@ mod tests {
             answer("5", "source", Ok(genro_bag::Value::Bag(source))),
             format!("{envelope}\n{block}")
         );
+    }
+
+    /// The files of one page give one module name; another folder gives another name.
+    #[test]
+    fn the_files_of_one_page_give_one_module_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for name in ["page.py", "page.js", "page.rs"] {
+            std::fs::write(folder.path().join(name), "").unwrap();
+        }
+        std::fs::write(other.path().join("page.rs"), "").unwrap();
+        let name = |path: std::path::PathBuf| page_module_name(&path).unwrap();
+        let python = name(folder.path().join("page.py"));
+        assert_eq!(python.len(), "gramlot_page_".len() + 16);
+        assert_eq!(name(folder.path().join("page.js")), python);
+        assert_eq!(name(folder.path().join("page.rs")), python);
+        assert_ne!(name(other.path().join("page.rs")), python);
     }
 }
