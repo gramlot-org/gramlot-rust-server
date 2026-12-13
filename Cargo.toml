@@ -21,8 +21,8 @@ futures-util = { version = "0.3", features = ["sink"] }
 genro-toolbox = "0.1"
 gramlot-tree = { version = "0.5.0", path = "tree", optional = true }
 axum = { version = "0.8", features = ["ws"] }
-genro-bag = "0.1"
-quick-xml = "0.41"
+genro-bag = { git = "https://github.com/genro-org/genro-bag-rs", rev = "4c7f9274" }
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "sync", "time"] }

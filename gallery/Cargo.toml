@@ -16,7 +16,7 @@ asqueel = "0.10"
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }
 chrono = "0.4"
 rust_decimal = { version = "1", default-features = false, features = ["db-postgres"] }
-genro-bag = "0.1"
+genro-bag = { git = "https://github.com/genro-org/genro-bag-rs", rev = "4c7f9274" }
 ureq = { version = "3", features = ["json"] }
 sha2 = "0.10"
 

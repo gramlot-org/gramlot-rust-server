@@ -1,12 +1,14 @@
 //! Local HTTP adapter for Gramlot pages authored in Rust.
 #[cfg(feature = "tree")]
 pub mod asqueel_relations;
-#[cfg(feature = "tree")]
-pub mod tree_store;
 pub mod attachments;
 pub mod bag;
+pub mod documents;
 pub mod page_store;
 pub mod recipe;
+pub mod source;
+#[cfg(feature = "tree")]
+pub mod tree_store;
 pub mod upload;
 
 pub use genro_toolbox::kw;
@@ -20,7 +22,7 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use recipe::{recipe, El};
+use recipe::El;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -86,6 +88,8 @@ pub struct Page {
     pub path: &'static str,
     pub title: String,
     pub main: fn() -> Vec<El>,
+    /// The Data of the lesson file `<page>_data.tytx`. The server does not send it: the answer of
+    /// `main` carries the Source block only, as the Python and JavaScript servers (GC-101-320).
     pub data: Option<&'static str>,
     pub sources: &'static [Source],
     pub endpoints: &'static [Endpoint],
@@ -312,20 +316,12 @@ fn envelope(headers: &HeaderMap, bytes: &[u8]) -> Result<Value, StatusCode> {
         .map_err(|_| StatusCode::BAD_REQUEST)
 }
 
-async fn rpc(
-    State(host): Shared,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>, StatusCode> {
+async fn rpc(State(host): Shared, headers: HeaderMap, body: Bytes) -> Result<Response, StatusCode> {
     let request = envelope(&headers, &body)?;
-    dispatch(&host, &headers, request).await
+    dispatch(&host, &headers, request).await.map(jsonl_response)
 }
 
-async fn dispatch(
-    host: &Host,
-    headers: &HeaderMap,
-    request: Value,
-) -> Result<Json<Value>, StatusCode> {
+async fn dispatch(host: &Host, headers: &HeaderMap, request: Value) -> Result<String, StatusCode> {
     let field = |key: &str| request[key].as_str().ok_or(StatusCode::BAD_REQUEST);
     let kind = field("contentType")?;
     field("id")?;
@@ -340,7 +336,7 @@ async fn dispatch(
 /// Run a checked request on a page of its owner that has not expired: the value of the response.
 /// While the call is in progress the page does not expire. The end of the call renews the page,
 /// whatever the outcome of the method; any other call renews nothing (GC-230 §010).
-async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<Json<Value>, StatusCode> {
+async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String, StatusCode> {
     let field = |key: &str| request[key].as_str().expect("checked by dispatch");
     let (id, page_id, kind, name) = (
         field("id"),
@@ -348,11 +344,8 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<Json<V
         field("contentType"),
         field("name"),
     );
-    let error = |code, class, message: String| {
-        Json(json!({
-            "id": id, "contentType": kind, "error": {"code": code, "name": class, "message": message}
-        }))
-    };
+    let error =
+        |code: &str, class: &str, message: String| answer(id, kind, Err((code, class, message)));
     let (path, state) = {
         let mut sessions = host.sessions.lock().unwrap();
         let full = if kind == "upload" && name == "prepare" {
@@ -398,7 +391,7 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<Json<V
             );
             session.seen = Instant::now();
             return Ok(match result {
-                Ok(value) => Json(json!({"id":id,"contentType":kind,"value":value})),
+                Ok(value) => answer(id, kind, Ok(genro_bag::Value::from(value))),
                 Err(message) => error("application_error", "UploadError", message),
             });
         }
@@ -419,18 +412,11 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<Json<V
 
 /// Run the fragment or endpoint of the request on the page of `path`. `name` is `main`, a source
 /// of the page or a data endpoint of the page.
-async fn run_call(
-    page: &Page,
-    state: PageState,
-    request: &Value,
-) -> Result<Json<Value>, StatusCode> {
+async fn run_call(page: &Page, state: PageState, request: &Value) -> Result<String, StatusCode> {
     let field = |key: &str| request[key].as_str().expect("checked by dispatch");
     let (id, kind, name) = (field("id"), field("contentType"), field("name"));
-    let error = |code, class, message: String| {
-        Json(json!({
-            "id": id, "contentType": kind, "error": {"code": code, "name": class, "message": message}
-        }))
-    };
+    let error =
+        |code: &str, class: &str, message: String| answer(id, kind, Err((code, class, message)));
     if kind == "data" {
         let Some(endpoint) = page.endpoints.iter().find(|method| method.name == name) else {
             return Ok(error(
@@ -452,7 +438,10 @@ async fn run_call(
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         return Ok(match result {
-            Ok(value) => Json(json!({"id":id, "contentType":kind, "value":value.to_wire()})),
+            Ok(value) => match value.to_native() {
+                Ok(value) => answer(id, kind, Ok(value)),
+                Err(message) => error("application_error", "SerializationError", message),
+            },
             Err(message) => error("application_error", endpoint.error_name, message),
         });
     }
@@ -472,13 +461,65 @@ async fn run_call(
             format!("Unknown source {name}"),
         ));
     };
-    let nodes = nodes.into_iter().filter_map(El::anonymous).collect();
-    let mut reply =
-        json!({"id": id, "contentType": kind, "sourceFormat": "xml", "value": recipe(nodes)});
-    if let ("main", Some(data)) = (name, page.data) {
-        reply["data"] = Value::from(data.trim());
+    Ok(match recipe::source(nodes) {
+        Ok(source) => answer(id, kind, Ok(genro_bag::Value::Bag(source))),
+        Err(message) => error("application_error", "SourceError", message),
+    })
+}
+
+/// Python `GramlotServer.call`: the RPC answer of a request, a JSONL document (GC-230 §020): the
+/// envelope line, then the Bag block of the value. A value that TYTX cannot serialise is an
+/// error outcome in the answer.
+pub(crate) fn answer(
+    id: &str,
+    kind: &str,
+    outcome: Result<genro_bag::Value, (&str, &str, String)>,
+) -> String {
+    let mut response = genro_bag::Attrs::new();
+    response.insert("id".into(), id.into());
+    response.insert("contentType".into(), kind.into());
+    let failure = |code: &str, name: &str, message: String| {
+        genro_bag::Value::Object(genro_bag::Attrs::from([
+            ("code".to_owned(), code.into()),
+            ("name".to_owned(), name.into()),
+            ("message".to_owned(), message.into()),
+        ]))
+    };
+    let mut blocks = Vec::new();
+    match outcome {
+        Ok(value) if documents::is_block_value(&value) => {
+            let genro_bag::Value::Bag(bag) = value else {
+                unreachable!("a block value is a Bag")
+            };
+            blocks.push(bag);
+        }
+        Ok(value) => {
+            response.insert("value".into(), value);
+        }
+        Err((code, name, message)) => {
+            response.insert("error".into(), failure(code, name, message));
+        }
     }
-    Ok(Json(reply))
+    documents::write_answer(bag::registry(), response.clone(), &blocks).unwrap_or_else(|message| {
+        response.shift_remove("value");
+        response.insert(
+            "error".into(),
+            failure("application_error", "SerializationError", message),
+        );
+        documents::write_answer(bag::registry(), response, &[]).expect("an error answer serialises")
+    })
+}
+
+/// The HTTP response of an RPC answer: `application/jsonl` with `X-TYTX-Transport: jsonl`.
+fn jsonl_response(text: String) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/jsonl"),
+            (header::HeaderName::from_static("x-tytx-transport"), "jsonl"),
+        ],
+        text,
+    )
+        .into_response()
 }
 
 async fn close(
@@ -528,6 +569,8 @@ mod tests {
     use std::sync::mpsc;
 
     const PATH: &str = "/wait";
+    /// The answer of the `wait` endpoint (GC-230 §020).
+    const DONE: &str = "{\"__envelope\":{\"id\":\"1\",\"contentType\":\"data\",\"value\":\"done\",\"__blocks\":0}}\n";
     const OWNER: &str = "owner-1";
 
     /// The channels of the `wait` endpoint: it tells the test that it started, then waits for the test.
@@ -580,7 +623,7 @@ mod tests {
         host: &Arc<Host>,
     ) -> (
         String,
-        tokio::task::JoinHandle<Result<Json<Value>, StatusCode>>,
+        tokio::task::JoinHandle<Result<String, StatusCode>>,
         mpsc::Sender<()>,
     ) {
         let page_id = "page-1".to_owned();
@@ -631,7 +674,7 @@ mod tests {
         assert!(host.sessions.lock().unwrap().contains_key(&page_id));
         release.send(()).unwrap();
         let reply = call.await.unwrap().unwrap();
-        assert_eq!(reply.0["value"], json!("done"));
+        assert_eq!(reply, DONE);
         assert!(host.page_calls.lock().unwrap().is_empty());
     }
 
@@ -642,7 +685,7 @@ mod tests {
         let before_end = Instant::now();
         release.send(()).unwrap();
         let reply = call.await.unwrap().unwrap();
-        assert_eq!(reply.0["value"], json!("done"));
+        assert_eq!(reply, DONE);
         let seen = host.sessions.lock().unwrap()[&page_id].seen;
         assert!(seen >= before_end);
         prune(&host).await;
@@ -662,8 +705,108 @@ mod tests {
         assert!(!host.sessions.lock().unwrap().contains_key(&page_id));
         release.send(()).unwrap();
         let reply = call.await.unwrap().unwrap();
-        assert_eq!(reply.0["value"], json!("done"));
+        assert_eq!(reply, DONE);
         assert!(!host.sessions.lock().unwrap().contains_key(&page_id));
         assert!(host.page_calls.lock().unwrap().is_empty());
+    }
+
+    // The expected texts are the answers that the Python `write_answer` writes for the same values.
+    #[test]
+    fn a_bag_value_is_the_block_of_the_answer() {
+        let mut bag = genro_bag::Bag::new();
+        bag.set_item("a", 1_i64).unwrap();
+        let price = genro_bag::genro_tytx::Value::Decimal("1.50".parse().unwrap());
+        bag.set_item("p", genro_bag::Value::from(price)).unwrap();
+        assert_eq!(
+            answer("1", "data", Ok(genro_bag::Value::Bag(bag))),
+            "{\"__envelope\":{\"id\":\"1\",\"contentType\":\"data\",\"__blocks\":1}}\n{\"__cls\":\"Bag\"}\n\
+             [[],\"a\",null,1,{}]\n[[],\"p\",null,\"1.50::N\",{}]\n{\"__totalrows\":2}\n"
+        );
+    }
+
+    #[test]
+    fn another_value_is_the_value_of_the_envelope() {
+        let value = genro_bag::Value::from(json!({"t": "x::L", "n": null}));
+        assert_eq!(
+            answer("1", "data", Ok(value)),
+            "{\"__envelope\":{\"id\":\"1\",\"contentType\":\"data\",\"value\":{\"t\":\"x::L\",\"n\":null},\"__blocks\":0}}\n"
+        );
+    }
+
+    #[test]
+    fn an_error_answer_has_no_block() {
+        let error = Err(("not_found", "SourceNotFound", "Unknown source x".to_owned()));
+        assert_eq!(
+            answer("1", "source", error),
+            "{\"__envelope\":{\"id\":\"1\",\"contentType\":\"source\",\"error\":{\"code\":\"not_found\",\
+             \"name\":\"SourceNotFound\",\"message\":\"Unknown source x\"},\"__blocks\":0}}\n"
+        );
+    }
+
+    /// The answers of the shared fixtures of the Gramlot core (`tests/fixtures/jsonl`).
+    #[test]
+    fn the_answers_match_the_shared_fixtures() {
+        let date = genro_bag::genro_tytx::Value::Date("2026-01-15".parse().unwrap());
+        let decimal = genro_bag::genro_tytx::Value::Decimal("12.50".parse().unwrap());
+        let mut bag = genro_bag::Bag::new();
+        bag.set_item("a", 1_i64).unwrap();
+        let composite = genro_bag::Value::Object(genro_bag::Attrs::from([
+            ("a".to_owned(), genro_bag::Value::from(1_i64)),
+            ("d".to_owned(), genro_bag::Value::from(date)),
+        ]));
+        let cases = [
+            (
+                answer("1", "data", Ok(genro_bag::Value::from(decimal))),
+                include_str!("../tests/fixtures/jsonl/scalar.jsonl"),
+            ),
+            (
+                answer("2", "data", Ok(composite)),
+                include_str!("../tests/fixtures/jsonl/composite.jsonl"),
+            ),
+            (
+                answer("3", "data", Ok(genro_bag::Value::Bag(bag))),
+                include_str!("../tests/fixtures/jsonl/bag.jsonl"),
+            ),
+            (
+                answer(
+                    "4",
+                    "data",
+                    Err(("application_error", "ValueError", "x".to_owned())),
+                ),
+                include_str!("../tests/fixtures/jsonl/error.jsonl"),
+            ),
+        ];
+        for (written, fixture) in cases {
+            assert_eq!(written, fixture);
+        }
+    }
+
+    /// The Source block of `main.jsonl`: mixed text becomes `_text` of the parent.
+    #[test]
+    #[cfg(feature = "tree")]
+    fn the_main_source_matches_the_shared_fixture() {
+        use recipe::Pane;
+        let mut page = Vec::new();
+        let mut panel = page.div(kw! {id: "panel"});
+        panel.set_text("homer");
+        panel.span(kw! {id: "child"}).set_text("bart");
+        let source = recipe::source(page).unwrap();
+        let fixture = include_str!("../tests/fixtures/jsonl/main.jsonl");
+        let block: String = fixture
+            .lines()
+            .skip(1)
+            .take(4)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(source::write_source(&source).unwrap(), block);
+        let envelope = fixture
+            .lines()
+            .next()
+            .unwrap()
+            .replace("\"__blocks\":2", "\"__blocks\":1");
+        assert_eq!(
+            answer("5", "source", Ok(genro_bag::Value::Bag(source))),
+            format!("{envelope}\n{block}")
+        );
     }
 }

@@ -1,0 +1,9 @@
+{"__envelope":{"id":"5","contentType":"source","__blocks":2}}
+{"__cls":"GramlotBuilderBag"}
+[[],"div_0","div","::X",{"id":"panel","_text":"homer"}]
+[["div_0"],"span_0","span","bart",{"id":"child"}]
+{"__totalrows":2}
+{"__cls":"Bag"}
+[[],"name",null,"marge",{}]
+[[],"born",null,"1956-03-19::D",{}]
+{"__totalrows":2}

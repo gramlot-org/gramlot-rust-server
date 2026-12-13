@@ -1,4 +1,4 @@
-// Use the same composed grammars and container names as the browser's XML reader.
+// Use the same composed grammars and container names as the browser's GramlotBuilder.
 // The crate carries tree.json: the vocabulary of the Gramlot core release with the same
 // MAJOR.MINOR. With GRAMLOT_JS, Node.js reads the vocabulary from that core instead.
 use std::{env, fs, path::PathBuf, process::Command};

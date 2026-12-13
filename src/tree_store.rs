@@ -8,8 +8,11 @@ use genro_bag::{resolver::Resolver, Value};
 use serde_json::json;
 
 /// The browser binds this inert resolver to the owning tree store and endpoint.
+///
+/// The payload is the one of Python `TreeStoreResolver()` (gramlot core `src/gramlot/tree_store.py`):
+/// every parameter of the resolver, defaults included, with the Python names.
 pub fn branch() -> Value {
-    const WIRE: &str = r#"::RSLV:{"resolver_module":"gramlot.tree_store","resolver_class":"TreeStoreResolver","args":[],"kwargs":{}}"#;
+    const WIRE: &str = r#"::RSLV:{"resolver_module":"gramlot.tree_store","resolver_class":"TreeStoreResolver","args":[],"kwargs":{"cache_time":-1,"read_only":null,"retry_policy":null,"as_bag":null}}"#;
     Value::Resolver(Resolver::from_wire_string(WIRE).expect("static TreeStoreResolver descriptor"))
 }
 
@@ -54,4 +57,20 @@ pub fn relation_tree(parent: &mut impl Pane, datapath: &str, table: &str, id: &s
     actions
         .button(kw! {icon:"ⓘ",title:"Inspect attributes"})
         .dataController(kw! {func:"treeInspect"});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The payload that Python writes for `TreeStoreResolver()`, gramlot core `src/gramlot/tree_store.py`.
+    const PYTHON_PAYLOAD: &str = r#"::RSLV:{"resolver_module":"gramlot.tree_store","resolver_class":"TreeStoreResolver","args":[],"kwargs":{"cache_time":-1,"read_only":null,"retry_policy":null,"as_bag":null}}"#;
+
+    #[test]
+    fn a_branch_carries_the_python_payload() {
+        let Value::Resolver(resolver) = branch() else {
+            panic!("a resolver")
+        };
+        assert_eq!(resolver.to_wire_string().unwrap(), PYTHON_PAYLOAD);
+    }
 }
