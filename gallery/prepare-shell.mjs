@@ -218,7 +218,7 @@ try {
     for(const entry of mobileCatalog.entries.filter(e=>!e.requires.length)) {
         const url=mobileMount+'/'+entry.path;
         routes.push('lesson!('+[url,entry.title,join(mobileRoot,'native',entry.id+'.rs')].map(JSON.stringify).join(', ')+', None, false)');
-        profiles[url]={css:['/themes/gramlot-base/theme.css','/themes/gramlot-compact/theme.css','/themes/mela/theme.css',mobileMount+'/index.css'],js:[{url:mobileMount+'/'+entry.id+'.js',group:null}],resources:{[mobileMount+'/'+entry.id+'.js']:join(mobileRoot,'pages',entry.id+'.js'),[mobileMount+'/index.js']:join(mobileRoot,'pages/index.js'),[mobileMount+'/index.css']:join(mobileRoot,'pages/index.css')}};
+        profiles[url]={css:['/themes/gramlot-base/theme.css',mobileMount+'/index.css'],js:[{url:mobileMount+'/'+entry.id+'.js',group:null}],resources:{[mobileMount+'/'+entry.id+'.js']:join(mobileRoot,'pages',entry.id+'.js'),[mobileMount+'/index.js']:join(mobileRoot,'pages/index.js'),[mobileMount+'/index.css']:join(mobileRoot,'pages/index.css')}};
     }
     for(const [name,type] of [['device-provider.js','assets'],['barcode-test.png','assets'],['barcode-test-code128.png','assets'],['index.css','pages'],['index.js','pages']])copied.push({source:join(mobileRoot,type,name),target:mobileMount.slice(1)+'/'+name});
     const {runtimeUrl, markdownUrl} = new GramlotServer();
