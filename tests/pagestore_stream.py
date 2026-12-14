@@ -19,7 +19,9 @@ async def verify(base):
     def open_page(path):
         with http.open(base + path) as response:
             config = re.search(r'new PageBootstrap\((.+)\)\.run', response.read().decode())[1]
-        return json.loads(config)['config']['pageId']
+        page_id = json.loads(config)['config']['pageId']
+        assert re.fullmatch(r'Z[0-9A-Za-z]{21}', page_id), page_id
+        return page_id
 
     chat = open_page('/advanced_gallery/pages/92-chat/01-echo')
     order = open_page('/gallery/pages/90-page_store/01_bidirectional')

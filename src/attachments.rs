@@ -1,5 +1,5 @@
 //! Private files owned by a chat page. The store and the HTTP host share the same handles.
-use crate::{owner, token, Shared, PAGE_TTL};
+use crate::{owner, token, Shared};
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -145,7 +145,9 @@ pub(crate) async fn download(
         let sessions = host.sessions.lock().unwrap();
         let session = sessions
             .get(&page_id)
-            .filter(|s| Some(s.owner.as_str()) == owner(&headers) && s.seen.elapsed() < PAGE_TTL)
+            .filter(|s| {
+                Some(s.owner.as_str()) == owner(&headers) && !host.page_expired(&page_id, s)
+            })
             .ok_or(StatusCode::NOT_FOUND)?;
         session
             .chat_files

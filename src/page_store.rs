@@ -278,20 +278,45 @@ impl Default for PageStore {
     }
 }
 
+/// One text of the channel: a PageStore message (JSON) or an RPC answer (JSONL, GC-230 §020).
+enum Outgoing {
+    Message(Json),
+    Answer(String),
+}
+
 #[derive(Clone)]
 struct Channel {
-    outgoing: mpsc::Sender<Json>,
+    outgoing: mpsc::Sender<Outgoing>,
     stop: watch::Sender<bool>,
 }
 
 impl Channel {
     fn send(&self, mut message: Json, page_id: &str) {
         message["pageId"] = json!(page_id);
-        if self.outgoing.try_send(message).is_err() {
+        self.push(Outgoing::Message(message));
+    }
+
+    /// Send the RPC answer `wire` of the page `page_id` (`store_channel.py`: `with_page_id`).
+    fn send_answer(&self, wire: &str, page_id: &str) {
+        self.push(Outgoing::Answer(with_page_id(wire, page_id)));
+    }
+
+    fn push(&self, item: Outgoing) {
+        if self.outgoing.try_send(item).is_err() {
             // A missed Bag delta requires a fresh snapshot on the next connection.
             self.stop.send_replace(true);
         }
     }
+}
+
+/// The RPC answer `wire` with `pageId` set to `target` in its envelope line: its Bag blocks stay
+/// byte for byte. Translation of gramlot-py-server `store_channel.py` `with_page_id` for an answer:
+/// the envelope line is canonical JSON, so the field is written after its last field.
+fn with_page_id(wire: &str, target: &str) -> String {
+    let (envelope_line, blocks) = wire.split_once('\n').unwrap_or((wire, ""));
+    let fields = envelope_line.strip_suffix("}}").expect("an envelope line");
+    let target = serde_json::to_string(target).expect("a string serialises");
+    format!("{fields},\"pageId\":{target}}}}}\n{blocks}")
 }
 
 #[derive(Clone)]
@@ -369,7 +394,7 @@ fn attach(host: &Host, owner: &str, id: &str, channel: &Channel) -> bool {
     let mut pages = host.sessions.lock().unwrap();
     let Some(page) = pages
         .get_mut(id)
-        .filter(|p| p.store.is_some() && p.owner == owner && p.seen.elapsed() < PAGE_TTL)
+        .filter(|p| p.store.is_some() && p.owner == owner && !host.page_expired(id, p))
     else {
         return false;
     };
@@ -401,7 +426,7 @@ async fn serve(
     root: String,
     owner: String,
     channel: Channel,
-    mut incoming: mpsc::Receiver<Json>,
+    mut incoming: mpsc::Receiver<Outgoing>,
     mut stopped: watch::Receiver<bool>,
 ) {
     let (mut writer, mut reader) = socket.split();
@@ -414,13 +439,14 @@ async fn serve(
                 _ = writer_stop.changed() => break,
                 item = incoming.recv() => match item {Some(item) => item, None => break}
             };
-            let closing = reply["op"] == "closed" && reply["pageId"] == writer_page;
-            if writer
-                .send(Message::Text(reply.to_string().into()))
-                .await
-                .is_err()
-                || closing
-            {
+            let (text, closing) = match reply {
+                Outgoing::Message(reply) => {
+                    let closing = reply["op"] == "closed" && reply["pageId"] == writer_page;
+                    (reply.to_string(), closing)
+                }
+                Outgoing::Answer(text) => (text, false),
+            };
+            if writer.send(Message::Text(text.into())).await.is_err() || closing {
                 break;
             }
         }
@@ -450,7 +476,7 @@ async fn serve(
             let mut pages = host.sessions.lock().unwrap();
             let Some(primary) = pages
                 .get_mut(&root)
-                .filter(|p| attached(p, &channel) && p.seen.elapsed() < PAGE_TTL)
+                .filter(|p| attached(p, &channel) && !host.page_expired(&root, p))
             else {
                 break;
             };
@@ -468,7 +494,7 @@ async fn serve(
                 channel.send(json!({"op":"closed"}), &id);
                 continue;
             };
-            if !attached(page, &channel) || page.seen.elapsed() >= PAGE_TTL {
+            if !attached(page, &channel) || host.page_expired(&id, page) {
                 break;
             }
             page.seen = Instant::now();
@@ -563,13 +589,16 @@ async fn page_worker(
             let Ok(call_id) = field(&request, "id") else {
                 return Err(());
             };
-            let mut reply = json!({"id":call_id,"pageId":id,"contentType":"data"});
             let publication = validate_publication(&host, &owner, &id, &request);
-            match &publication {
-                Ok(_) => reply["value"] = json!("ok"),
-                Err(err) => reply["error"] = err.clone(),
-            }
-            channel.send(reply, &id);
+            let outcome = match &publication {
+                Ok(_) => Ok(genro_bag::Value::from("ok")),
+                Err(err) => Err((
+                    err["code"].as_str().unwrap_or_default(),
+                    err["name"].as_str().unwrap_or_default(),
+                    err["message"].as_str().unwrap_or_default().to_owned(),
+                )),
+            };
+            channel.send_answer(&crate::answer(call_id, "data", outcome), &id);
             if let Ok((target, topic, payload)) = publication {
                 let (host, owner, id, target, topic) = (
                     host.clone(),
@@ -587,10 +616,10 @@ async fn page_worker(
                 }
             }
         } else {
-            let Ok(axum::Json(reply)) = dispatch(&host, &headers, request).await else {
+            let Ok(reply) = dispatch(&host, &headers, request).await else {
                 return Err(());
             };
-            channel.send(reply, &id);
+            channel.send_answer(&reply, &id);
         }
     }
     Ok(())
@@ -632,7 +661,7 @@ fn validate_publication<'a>(
         .lock()
         .unwrap()
         .get(target)
-        .is_some_and(|p| p.owner == owner && p.seen.elapsed() < PAGE_TTL && p.store.is_some())
+        .is_some_and(|p| p.owner == owner && !host.page_expired(target, p) && p.store.is_some())
     {
         return Err(
             json!({"code":"page_expired","name":"PageExpired","message":"Unknown or expired page"}),
@@ -653,7 +682,7 @@ fn publish(
         let mut pages = host.sessions.lock().unwrap();
         let page = pages
             .get_mut(target)
-            .filter(|p| p.owner == owner && p.seen.elapsed() < PAGE_TTL)
+            .filter(|p| p.owner == owner && !host.page_expired(target, p))
             .ok_or("Page expired")?;
         page.seen = Instant::now();
         (
@@ -681,7 +710,7 @@ fn publish(
     for result in publications {
         let destination = pages
             .get(&result.page_id)
-            .filter(|p| p.owner == owner && p.seen.elapsed() < PAGE_TTL)
+            .filter(|p| p.owner == owner && !host.page_expired(&result.page_id, p))
             .and_then(|p| p.channel.as_ref())
             .ok_or("Recipient disconnected")?;
         let message = json!({"op":"publish","topic":result.topic,"metadata":{"pageId":target},

@@ -40,7 +40,6 @@ class BootstrapServer extends GramlotServer {
                 if (!descriptor) throw new Error('Unknown collection ' + name);
                 return descriptor;
             });
-            static devices = profile?.devices ?? [];
             static locale = profile?.locale;
             static timeZone = profile?.timeZone;
         };
@@ -73,20 +72,6 @@ const themeFile = await server.themeFile(theme);
 if (!themeFile) throw new Error('Missing core theme ' + theme);
 if (examples) {
     const shell = join(output, 'shell');
-    if (profiles['/advanced_gallery/pages/92-chat/01-echo']) {
-        // The PageStore returns typed Source inside Data. Compile the authored recipe
-        // with the same reader that expands frameGrid in the browser.
-        const order = join(examples, 'src/gramlot_examples/trials/chat_base/pages/92-chat/order.grmt.xml');
-        const {JSDOM} = createRequire(resolve(examples, 'package.json'))('jsdom');
-        const {GramlotBuilder} = await fromCore('src/builder/gramlot-builder.js');
-        const {readXmlRecipe} = await fromCore('src/builder/xml-recipe.js');
-        const {bundledCollections} = await fromCore('src/bundled-collections.js');
-        const document = new JSDOM();
-        try {
-            const source = readXmlRecipe(await readFile(order, 'utf8'), new GramlotBuilder(null, {collections:bundledCollections}), document.window.DOMParser);
-            await writeFile(join(output, 'order.tytx'), source.toTytx());
-        } finally { document.window.close(); }
-    }
     files['/catalog.json'] = resolve(output, 'catalog.json');
     for (const key of ['tutorial_gallery','chart_gallery','advanced_gallery','asqueel_gallery']) {
         files['/'+key+'/catalog.json'] = resolve(output, key+'-catalog.json');

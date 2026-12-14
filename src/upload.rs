@@ -186,7 +186,7 @@ impl Receipt {
         let mut sessions = self.host.sessions.lock().unwrap();
         let session = sessions
             .get_mut(&self.page_id)
-            .filter(|p| p.owner == self.owner && p.seen.elapsed() < PAGE_TTL)
+            .filter(|p| p.owner == self.owner && !self.host.page_expired(&self.page_id, p))
             .ok_or(StatusCode::FORBIDDEN)?;
         let t = session
             .uploads

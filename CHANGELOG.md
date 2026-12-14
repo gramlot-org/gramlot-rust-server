@@ -7,6 +7,43 @@ of the Gramlot core.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-13
+
+### Breaking changes
+
+- The crate follows Gramlot core 0.6.0. The crates `gramlot-rust-server` and
+  `gramlot-tree` are 0.6.0, and `gramlot-tree` carries the vocabulary of core
+  v0.6.0.
+- An RPC answer is one JSON Lines document, as in the core servers: one
+  envelope line, then the `.tytxl` Bag blocks. The Source is sent as `.tytxl`.
+- `DataValue::to_wire` is removed. The server writes the values in the JSONL answer.
+- The XML Recipe is removed from the gallery build. The crate requires
+  `genro-bag` 0.2 and no longer depends on `quick-xml`.
+- `SourceReference::dom` and `SourceReference::dom_attr` are removed. A
+  reference has only the kind `node`, as in Gramlot core 0.6.0
+  (gramlot-org/gramlot#229). Pass `node_attr()` to the controller and get the
+  DOM element in the page with `gramlot.dom.getDomNode(node)`.
+
+### Added
+
+- `page_module_name`: the module name of a page file, with the same algorithm as
+  the core Python and JavaScript servers.
+- Collection grammars come from `grammar.jsonl`.
+
+### Changed
+
+- The page ID is the uuid of `genro_toolbox::get_uuid`. When the uuid cannot be
+  created, the page open answers 500.
+
+### Fixed
+
+- A page with a call in progress does not expire. The page expires `PAGE_TTL`
+  after its last call ends. An explicit close still closes it.
+
+### Removed
+
+- The reads of `Page.devices` in the gallery build.
+
 ## [0.5.0] — 2026-12-03
 
 First release on crates.io, with the crate `gramlot-tree`.

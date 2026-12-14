@@ -123,21 +123,20 @@ try {
                     const shared = join(pkg, 'trials/chat');
                     const assistant = join(pkg, 'trials/visual_editor_chat');
                     const files = [join(shared, 'chat_ui.rs'), join(shared, 'conversation.rs')];
-                    if (lesson.key === 'chat-01') files.push(join(folder, 'order.grmt.xml'));
-                    else {
+                    if (lesson.key !== 'chat-01') {
                         files.push(join(shared, 'providers.rs'));
                         if (lesson.key === 'ai-01') files.push(join(shared, 'base_prompt.txt'), join(shared, 'anthropic_chat.tools.json'));
                         else files.push(join(assistant, 'documentation.rs'), join(assistant, 'documentation.json'), join(assistant, 'assistant.tools.json'));
                     }
-                    const languages = {rs:'Rust', xml:'XML', txt:'Text', json:'JSON'};
+                    const languages = {rs:'Rust', txt:'Text', json:'JSON'};
                     for (const file of files) entry.sourceFiles.push({name:basename(file), language:languages[file.split('.').at(-1)], content:await read(file)});
                     const resources = Object.fromEntries([...(existsSync(base+'.css') ? [[url+'.css',base+'.css']] : []), ...js.map(r => [r.url,base + r.url.slice(url.length)])]);
-                    profiles[url] = {websocketUrl:'/gramlot/store', devices:lesson.key === 'ai-02' ? ['desktop','tablet'] : [], css:Object.keys(resources).filter(k=>k.endsWith('.css')), js, resources};
+                    profiles[url] = {websocketUrl:'/gramlot/store', css:Object.keys(resources).filter(k=>k.endsWith('.css')), js, resources};
                     continue;
                 }
                 // The URL mount and the source folder differ for Base: map each companion to its file.
                 const resources = Object.fromEntries([...(existsSync(base+'.css') ? [[url+'.css',base+'.css']] : []), ...js.map(r => [r.url,base + r.url.slice(url.length)])]);
-                profiles[url] = {devices:module.Page.devices, locale:module.Page.locale,
+                profiles[url] = {locale:module.Page.locale,
                     timeZone:module.Page.timeZone, collections:(module.Page.gramlots ?? []).map(c=>c.name),
                     css:[...(module.Page.css ?? []), ...(existsSync(base+'.css') ? [url+'.css'] : [])], js, resources};
             }
@@ -219,7 +218,7 @@ try {
     for(const entry of mobileCatalog.entries.filter(e=>!e.requires.length)) {
         const url=mobileMount+'/'+entry.path;
         routes.push('lesson!('+[url,entry.title,join(mobileRoot,'native',entry.id+'.rs')].map(JSON.stringify).join(', ')+', None, false)');
-        profiles[url]={css:['/themes/gramlot-base/theme.css','/themes/gramlot-compact/theme.css','/themes/mela/theme.css',mobileMount+'/index.css'],js:[{url:mobileMount+'/'+entry.id+'.js',group:null}],resources:{[mobileMount+'/'+entry.id+'.js']:join(mobileRoot,'pages',entry.id+'.js'),[mobileMount+'/index.js']:join(mobileRoot,'pages/index.js'),[mobileMount+'/index.css']:join(mobileRoot,'pages/index.css')}};
+        profiles[url]={css:['/themes/gramlot-base/theme.css',mobileMount+'/index.css'],js:[{url:mobileMount+'/'+entry.id+'.js',group:null}],resources:{[mobileMount+'/'+entry.id+'.js']:join(mobileRoot,'pages',entry.id+'.js'),[mobileMount+'/index.js']:join(mobileRoot,'pages/index.js'),[mobileMount+'/index.css']:join(mobileRoot,'pages/index.css')}};
     }
     for(const [name,type] of [['device-provider.js','assets'],['barcode-test.png','assets'],['barcode-test-code128.png','assets'],['index.css','pages'],['index.js','pages']])copied.push({source:join(mobileRoot,type,name),target:mobileMount.slice(1)+'/'+name});
     const {runtimeUrl, markdownUrl} = new GramlotServer();

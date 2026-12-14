@@ -1,28 +1,34 @@
-//! A Gramlot XML Recipe built in Rust: an element tree written with quick-xml.
+//! The authoring API of a Rust page: an element tree that `GramlotBuilder::main` builds into a Source.
 //!
-//! An `El` is one Source node: a tag, its attributes in order, an optional text value
-//! and its children. `recipe` wraps the children of `main` in the `<gramlot>` root.
-//! Attribute and text values are strings. Typed literals use the TYTX suffixes
-//! (`int`, `boolean`); pointers such as `^.title` stay plain strings.
+//! An `El` is one Source element call: a tag, its attributes in order, an optional value, the
+//! attributes set after the call (`set_attrs`, references) and its children. A page returns the
+//! elements of `main`; `GramlotBuilder::main` makes the same calls that a Python page makes on
+//! `root`, in the same order. Attribute values are native values (`AttrValue`).
+use genro_bag::genro_tytx::Value as TytxValue;
+use genro_bag::{Attrs, Value};
 use genro_toolbox::Kwargs;
-use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
-use quick_xml::Writer;
+
+use crate::source::{uuid4_hex, GramlotBuilder, SourceNode};
 
 pub struct El {
     tag: String,
-    attrs: Vec<(String, String)>,
-    text: Option<String>,
+    attrs: Attrs,
+    text: Option<Value>,
+    /// The attributes set after the element call (Python `node.set_attr`).
+    updates: Attrs,
     children: Vec<El>,
 }
 
 /// A parent for programmatic recipes. Each generated method appends one child.
 ///
 /// ```
-/// use gramlot_rust_server::{kw, recipe::{Pane, recipe}};
+/// use gramlot_rust_server::{kw, recipe::{Pane, source}};
 /// let mut page = Vec::new();
 /// let mut form = page.formlet(kw! {});
 /// form.textBoxArea(kw! { rows: 3, live: "^editing" });
-/// assert_eq!(recipe(page), r#"<gramlot><main><formlet><textBoxArea rows="3::L" live="^editing"/></formlet></main></gramlot>"#);
+/// let bag = source(page).unwrap();
+/// let node = bag.get_node("formlet_0.textBoxArea_0").unwrap();
+/// assert_eq!(node.node_tag.as_deref(), Some("textBoxArea"));
 /// ```
 ///
 /// ```compile_fail
@@ -44,21 +50,25 @@ pub struct Child<'a>(&'a mut El);
 
 #[cfg(feature = "tree")]
 impl Child<'_> {
-    /// Update attributes on a previously declared Source node, including frame accessors.
+    /// Update attributes on a previously declared Source node, including frame accessors
+    /// (Python `node.set_attr`).
     pub fn set_attrs(&mut self, attrs: Kwargs<AttrValue>) {
-        let attributes = el("node").attrs(attrs).attrs;
-        for (key, value) in attributes {
-            self.0.attrs.retain(|(existing, _)| existing != &key);
-            self.0.attrs.push((key, value));
-        }
+        self.0.updates.extend(
+            attrs
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value.0)),
+        );
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>) {
-        self.0.text = Some(text(value.as_ref()));
+        self.0.text = Some(Value::from(value.as_ref()));
     }
 
+    /// Python `GramlotBuilder.reference(node)`: the node carries the identity of `reference`.
     pub fn with_reference(self, reference: &SourceReference) -> Self {
-        self.0.attrs.push(("__ref".into(), reference.0.clone()));
+        self.0
+            .updates
+            .insert("__ref".into(), Value::from(reference.0.as_str()));
         self
     }
 }
@@ -78,8 +88,8 @@ impl Pane for Child<'_> {
     }
 }
 
-/// Recipe accessors for the shared frameGrid composition. The JS builder resolves
-/// each accessor against the frame it creates when it reads the recipe.
+/// The accessors of the frame that frameGrid composes (Python `frame.grid`, `frame.top`,
+/// `frame.bottom`). `GramlotBuilder::main` resolves each accessor against the frame.
 #[cfg(feature = "tree")]
 pub struct FrameGrid<'a>(Child<'a>);
 
@@ -98,90 +108,91 @@ impl FrameGrid<'_> {
     }
 }
 
-/// A new element without attributes, text or children.
+/// A new element without attributes, value or children.
 pub fn el(tag: &str) -> El {
     El {
         tag: tag.to_owned(),
-        attrs: Vec::new(),
+        attrs: Attrs::new(),
         text: None,
+        updates: Attrs::new(),
         children: Vec::new(),
     }
 }
 
-/// An integer literal with the TYTX `L` suffix.
-pub fn int(value: i64) -> String {
-    format!("{value}::L")
+/// An integer attribute value.
+pub fn int(value: i64) -> AttrValue {
+    AttrValue::from(value)
 }
 
-/// Preserve literal text that contains a TYTX suffix delimiter.
-pub fn text(value: &str) -> String {
-    crate::bag::wire_text(value)
+/// A text attribute value.
+pub fn text(value: &str) -> AttrValue {
+    AttrValue::from(value)
 }
 
-/// A real literal with the TYTX R suffix.
-pub fn real(value: f64) -> String {
-    format!("{value}::R")
+/// A real attribute value.
+pub fn real(value: f64) -> AttrValue {
+    AttrValue::from(value)
 }
 
-/// A boolean literal with the TYTX `B` suffix.
-pub fn boolean(value: bool) -> String {
-    format!("{value}::B")
+/// A boolean attribute value.
+pub fn boolean(value: bool) -> AttrValue {
+    AttrValue::from(value)
 }
 
-/// Encode a JSON object or array as a typed XML Recipe attribute.
-pub fn compound(value: serde_json::Value) -> String {
+/// A JSON object or array as an attribute value (Python a dict or a list).
+pub fn compound(value: serde_json::Value) -> AttrValue {
     assert!(
         value.is_object() || value.is_array(),
         "compound attributes require an object or array"
     );
-    format!("{}::JS", crate::bag::wire_json(&value))
+    AttrValue::from(value)
 }
 
-/// A native attribute encoded once for the XML Recipe writer.
-pub struct AttrValue(String);
+/// A native attribute value of a Source node.
+pub struct AttrValue(Value);
+
+impl AttrValue {
+    pub fn into_value(self) -> Value {
+        self.0
+    }
+}
 
 impl From<serde_json::Value> for AttrValue {
     fn from(value: serde_json::Value) -> Self {
-        match value {
-            serde_json::Value::Array(_) | serde_json::Value::Object(_) => Self(compound(value)),
-            serde_json::Value::Null => Self("::NN".into()),
-            serde_json::Value::Bool(b) => Self::from(b),
-            serde_json::Value::String(s) => Self::from(s),
-            serde_json::Value::Number(n) if n.is_f64() => Self::from(n.as_f64().unwrap()),
-            serde_json::Value::Number(n) => Self(format!("{n}::L")),
-        }
+        Self(Value::from(value))
     }
 }
 
 impl TryFrom<genro_bag::Bag> for AttrValue {
     type Error = String;
     fn try_from(value: genro_bag::Bag) -> Result<Self, Self::Error> {
-        let encoded = crate::bag::DataValue::try_from(value)?.to_wire();
-        Ok(Self(encoded.as_str().ok_or("Expected encoded Bag")?.to_owned()))
+        Ok(Self(Value::Bag(value)))
     }
 }
 
 impl From<crate::bag::Bag> for AttrValue {
     fn from(value: crate::bag::Bag) -> Self {
-        Self(value.to_tytx())
+        Self(Value::Bag(
+            crate::bag::read_bag(&value.to_tytx()).expect("a Data Bag reads back"),
+        ))
     }
 }
 
 impl From<&str> for AttrValue {
     fn from(value: &str) -> Self {
-        Self(text(value))
+        Self(Value::from(value))
     }
 }
 
 impl From<String> for AttrValue {
     fn from(value: String) -> Self {
-        Self(text(&value))
+        Self(Value::from(value))
     }
 }
 
 impl From<i64> for AttrValue {
     fn from(value: i64) -> Self {
-        Self(int(value))
+        Self(Value::from(value))
     }
 }
 
@@ -193,34 +204,32 @@ impl From<i32> for AttrValue {
 
 impl From<bool> for AttrValue {
     fn from(value: bool) -> Self {
-        Self(boolean(value))
+        Self(Value::from(value))
     }
 }
 
 impl From<f64> for AttrValue {
     fn from(value: f64) -> Self {
-        Self(real(value))
+        Self(Value::Scalar(TytxValue::Float(value)))
     }
 }
 
-/// The identity shared by a Source node and the controllers that refer to it.
+/// The identity shared by a Source node and the controllers that refer to it
+/// (Python the `__ref` of `GramlotBuilder.reference`, `uuid4().hex`).
 pub struct SourceReference(String);
 
 impl SourceReference {
     pub fn new() -> Self {
-        Self(crate::token::<16>())
+        Self(uuid4_hex())
     }
+    /// Python `GramlotBuilder.reference(node)`: `{"$gramlotRef": ref, "kind": "node"}`.
+    /// A reference has only the kind `node`: the page gets the DOM element with
+    /// `gramlot.dom.getDomNode(node)`.
     pub fn node_attr(&self) -> AttrValue {
-        AttrValue(self.node())
+        AttrValue::from(self.node())
     }
-    pub fn dom_attr(&self) -> AttrValue {
-        AttrValue(self.dom())
-    }
-    pub fn node(&self) -> String {
-        compound(serde_json::json!({"$gramlotRef": self.0, "kind": "node"}))
-    }
-    pub fn dom(&self) -> String {
-        compound(serde_json::json!({"$gramlotRef": self.0, "kind": "dom"}))
+    pub fn node(&self) -> serde_json::Value {
+        serde_json::json!({"$gramlotRef": self.0, "kind": "node"})
     }
 }
 
@@ -231,26 +240,28 @@ impl Default for SourceReference {
 }
 
 impl El {
-    pub fn reference(self, reference: &SourceReference) -> Self {
-        self.a("__ref", &reference.0)
-    }
-
-    /// Add one attribute.
-    pub fn a(mut self, name: &str, value: impl Into<String>) -> Self {
-        self.attrs.push((name.to_owned(), value.into()));
+    pub fn reference(mut self, reference: &SourceReference) -> Self {
+        self.updates
+            .insert("__ref".into(), Value::from(reference.0.as_str()));
         self
     }
 
-    /// Append attributes in declaration order using the recipe's TYTX encoding.
+    /// Add one attribute.
+    pub fn a(mut self, name: &str, value: impl Into<AttrValue>) -> Self {
+        self.attrs.insert(name.to_owned(), value.into().0);
+        self
+    }
+
+    /// Append attributes in declaration order.
     pub fn attrs(self, attrs: Kwargs<AttrValue>) -> Self {
         attrs
             .into_iter()
-            .fold(self, |node, (name, value)| node.a(name, value.0))
+            .fold(self, |node, (name, value)| node.a(name, value))
     }
 
-    /// Set the text value of the node.
+    /// Set the value of the node.
     pub fn t(mut self, text: impl Into<String>) -> Self {
-        self.text = Some(text.into());
+        self.text = Some(Value::from(text.into()));
         self
     }
 
@@ -265,47 +276,68 @@ impl El {
         self.children.extend(children);
         self
     }
+}
 
-    /// In an anonymous host every declared Source authorization rule is closed.
-    pub(crate) fn anonymous(mut self) -> Option<Self> {
-        if self.attrs.iter().any(|(key, _)| key == "auth") {
-            return None;
+impl GramlotBuilder {
+    /// Python `page.main(builder.root)`: a Python page calls the elements on `root`; a Rust page
+    /// returns them as `El` trees, and this method makes the same calls in the same order.
+    pub fn main(&mut self, children: Vec<El>) -> Result<(), String> {
+        for child in children {
+            self.build_element(None, child)?;
         }
-        self.children = self
-            .children
-            .into_iter()
-            .filter_map(El::anonymous)
-            .collect();
-        Some(self)
+        Ok(())
     }
 
-    fn write(&self, writer: &mut Writer<Vec<u8>>) -> std::io::Result<()> {
-        let mut start = BytesStart::new(self.tag.as_str());
-        for (name, value) in &self.attrs {
-            start.push_attribute((name.as_str(), value.as_str()));
+    /// Make the element call of `element` on `parent`, then the calls of its children.
+    /// Python has no such method: the calls are the code of the page.
+    fn build_element(&mut self, parent: Option<&SourceNode>, element: El) -> Result<(), String> {
+        let El {
+            tag,
+            attrs,
+            text,
+            updates,
+            children,
+        } = element;
+        let node = match tag.as_str() {
+            "frameGrid" => {
+                let frame = self.frame_grid(parent, attrs)?;
+                for accessor in children {
+                    let El {
+                        tag,
+                        updates,
+                        children,
+                        ..
+                    } = accessor;
+                    let node = match tag.as_str() {
+                        "grid" => self.frame_grid_node(&frame)?,
+                        "top" | "bottom" => self.frame_region(&frame, &tag)?,
+                        other => return Err(format!("frameGrid has no accessor '{other}'")),
+                    };
+                    self.set_attr(&node, updates);
+                    for child in children {
+                        self.build_element(Some(&node), child)?;
+                    }
+                }
+                return Ok(());
+            }
+            "htmlEditor" => self.html_editor(parent, attrs)?,
+            "markdownEditor" => self.markdown_editor(parent, attrs)?,
+            _ => self.call(parent, &tag, text.unwrap_or_default(), attrs)?,
+        };
+        self.set_attr(&node, updates);
+        for child in children {
+            self.build_element(Some(&node), child)?;
         }
-        if self.text.is_none() && self.children.is_empty() {
-            return writer.write_event(Event::Empty(start));
-        }
-        writer.write_event(Event::Start(start))?;
-        if let Some(text) = &self.text {
-            writer.write_event(Event::Text(BytesText::new(text)))?;
-        }
-        for child in &self.children {
-            child.write(writer)?;
-        }
-        writer.write_event(Event::End(BytesEnd::new(self.tag.as_str())))
+        Ok(())
     }
 }
 
-/// The XML Recipe string of a fragment: `<gramlot><main>` with the given children.
-pub fn recipe(children: Vec<El>) -> String {
-    let mut writer = Writer::new(Vec::new());
-    el("gramlot")
-        .c(el("main").cs(children))
-        .write(&mut writer)
-        .expect("writing to a Vec does not fail");
-    String::from_utf8(writer.into_inner()).expect("the recipe is UTF-8")
+/// The Source of `children` as the anonymous host sends it: `GramlotBuilder::main`, then
+/// `wire_source` with an `auth` evaluator that refuses every rule (no user is authenticated).
+pub fn source(children: Vec<El>) -> Result<genro_bag::Bag, String> {
+    let mut builder = GramlotBuilder::new();
+    builder.main(children)?;
+    builder.wire_source(Some(&|_rule: &str| Some("not_authenticated")))
 }
 
 #[cfg(test)]
@@ -314,39 +346,37 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn compound_preserves_literal_suffixes_inside_arrays() {
-        let typed = compound(json!({"defaults": ["34::L", 34, null, true]}));
-        assert_eq!(typed, r#"{"defaults":["34::L::T",34,null,true]}::JS"#);
+    fn compound_keeps_native_values() {
+        let value = compound(json!({"defaults": ["34::L", 34, null, true]})).into_value();
+        let Value::Object(map) = value else {
+            panic!("an object")
+        };
+        assert_eq!(
+            map["defaults"],
+            Value::List(vec![
+                Value::from("34::L"),
+                Value::from(34_i64),
+                Value::default(),
+                Value::from(true)
+            ])
+        );
     }
 
     #[test]
-    fn builder_distinguishes_a_bag_from_text_containing_its_wire_representation() {
-        let bag = crate::bag::Bag::default();
-        let wire = bag.to_tytx();
-        let attrs: Kwargs<AttrValue> = crate::kw! { data: bag, literal: wire.clone() };
-        assert_eq!(attrs[0].1.0, wire);
-        assert_eq!(attrs[1].1.0, text(&wire));
-    }
-
-    #[test]
-    fn native_bag_attribute_round_trips_dates() {
-        let mut bag=genro_bag::Bag::new();
-        bag.set_item("date",genro_bag::Value::from(genro_bag::genro_tytx::Value::Date("2026-01-15".parse().unwrap()))).unwrap();
-        let encoded=AttrValue::try_from(bag).unwrap();
-        let decoded=crate::bag::read_bag(&encoded.0).unwrap();
-        assert!(matches!(decoded.get_item_static("date"),Some(genro_bag::Value::Scalar(genro_bag::genro_tytx::Value::Date(_)))));
-    }
-
-    #[test]
-    #[cfg(feature="tree")]
+    #[cfg(feature = "tree")]
     fn updating_attributes_preserves_existing_node_children() {
-        let mut page=Vec::new();
-        let mut node=page.div(crate::kw!{id:"old",title:"Retained"});
-        node.span(crate::kw!{}).set_text("Child");
-        node.set_attrs(crate::kw!{id:"new",hidden:false});
-        let xml=recipe(page);
-        assert!(xml.contains("id=\"new\""));assert!(!xml.contains("old"));
-        assert!(xml.contains("Retained"));assert!(xml.contains("Child"));
+        let mut page = Vec::new();
+        let mut node = page.div(crate::kw! {id:"old",title:"Retained"});
+        node.span(crate::kw! {}).set_text("Child");
+        node.set_attrs(crate::kw! {id:"new",hidden:false});
+        let bag = source(page).unwrap();
+        let div = bag.get_node("div_0").unwrap();
+        assert_eq!(div.attrs["id"], Value::from("new"));
+        assert_eq!(div.attrs["title"], Value::from("Retained"));
+        assert_eq!(
+            bag.get_node("div_0.span_0").unwrap().value,
+            Value::from("Child")
+        );
     }
 
     #[test]
@@ -354,8 +384,11 @@ mod tests {
         let root = el("div")
             .c(el("section").a("auth", "admin").c(el("p").t("private")))
             .c(el("p").a("hidden", boolean(true)).t("hidden"));
-        let xml = recipe(vec![root.anonymous().unwrap()]);
-        assert!(!xml.contains("private"));
-        assert!(xml.contains("hidden"));
+        let bag = source(vec![root]).unwrap();
+        assert!(bag.get_node("div_0.section_0").is_none());
+        assert_eq!(
+            bag.get_node("div_0.p_0").unwrap().value,
+            Value::from("hidden")
+        );
     }
 }
