@@ -28,24 +28,26 @@ decimals or nested Bags; their TYTX types survive the recipe boundary.
 
 ## Run the gallery
 
-Use a Rust toolchain with Cargo, Node.js 22.12 or newer, a Gramlot JS build that reads `.tytxl` answers and a gramlot-examples checkout containing the Rust lessons. Build the gallery browser assets in the examples checkout (`npm install`, then `npm run build`). Install the build dependencies in this repository (`npm install --package-lock=false`). The directory exporter uses hosted runtime mode. Both the index and native lessons import the browser bundle and load themes from the same installed Gramlot core. It renders the `.tytxl` Source of the native Rust lessons. The launcher resolves that installation from the build dependencies and rejects a different GRAMLOT_JS checkout.
+Use Cargo, Node.js 22.12 or newer and a matching Examples checkout containing the native Rust guide and wrapper declarations. In Examples, run `npm install`, `npm run build` and `npm run build:serverless`. A prepared export directory can be selected with `GALLERY_SERVERLESS_DIR`. Install the browser runtime here with `npm install --package-lock=false`.
+
+The gallery needs an Asqueel crate built with the same genro-bag as the server. The published Asqueel 0.10.0 dependency uses an incompatible Bag type. Use the coordinated Gallery build environment until that dependency is updated.
 
 ```sh
 export GRAMLOT_EXAMPLES=/path/to/gramlot-examples
 ./run-gallery
 ```
 
-Open [Base](http://127.0.0.1:8049/gallery/), [Chart](http://127.0.0.1:8049/chart_gallery/) or [Advanced](http://127.0.0.1:8049/advanced_gallery/). The side rail switches catalogues and keeps open lessons in place. Chart uses the same catalogue and initial data as Python and JavaScript. Code lists the available languages in Python, JavaScript, Rust order and opens Rust on this host. Set PORT to choose another loopback port. The default examples checkout is the adjacent gramlot-examples directory.
+Open [the home page](http://127.0.0.1:8049/) to search across galleries, switch frames or open Settings. Each index also has its own address, including [Base](http://127.0.0.1:8049/gallery/), [Charts](http://127.0.0.1:8049/chart_gallery/) and [Advanced](http://127.0.0.1:8049/advanced_gallery/). Set `PORT` to choose another port.
 
-The launcher exports the shared gallery shell and its directory introductions with the serverless directory builder. At runtime Rust serves those files, while the shell uses its browser Worker for catalog navigation and explanations. Rust executes each native lesson function, including its named remote sources and data endpoints. Their original stylesheets, initial Data and frame Inspector use the same resources as the other galleries. Re-run the launcher after editing an example.
+Examples generates the routes and resources with `scripts/prepare-guide-rust.mjs`. Rust serves the home, indexes and lesson Sources. The browser sends the URL's wrapper selection in the main Source request. For example, [canvasSvg](http://127.0.0.1:8049/gallery/00-html_svg/03-svg/03-canvas_svg?wrapper=data,gallery) loads initial data and the lesson frame. Omitting the query runs the example alone. The server validates the entire selection against the page's declared wrappers before running main. Old lesson URLs containing `/pages/` have no redirects or aliases.
 
 ## Remote Source
 
-The original remote-record example is available at [/gallery/pages/04-rpc/02-remote_data/01-remote](http://127.0.0.1:8049/gallery/pages/04-rpc/02-remote_data/01-remote). Rust answers source/main with the Source block only (`__blocks` 1), and source/details with the requested record. The adapter isolates open pages by browser, expires unused sessions and releases them on close. The adapter also dispatches page-scoped data endpoints and the standard upload controls. Each upload requires a transfer-scoped grant for that page and owner. The HTTP receiver checks the target limit and declared size. Blocks are written to a temporary file on the server. Existing application upload targets receive the completed content within their declared limit. Closing the page releases its grants, records and attachments.
+The original remote-record example is available at [/gallery/04-rpc/02-remote_data/01-remote](http://127.0.0.1:8049/gallery/04-rpc/02-remote_data/01-remote). Rust answers source/main with the Source block only (`__blocks` 1), and source/details with the requested record. The adapter isolates open pages by browser, expires unused sessions and releases them on close. The adapter also dispatches page-scoped data endpoints and the standard upload controls. Each upload requires a transfer-scoped grant for that page and owner. The HTTP receiver checks the target limit and declared size. Blocks are written to a temporary file on the server. Existing application upload targets receive the completed content within their declared limit. Closing the page releases its grants, records and attachments.
 
 ## PageStore
 
-The **PageStore and WebSocket** gallery family contains four Rust lessons. Start with [Bidirectional Bag binding](http://127.0.0.1:8049/gallery/pages/90-page_store/01_bidirectional). Edit either quantity and leave the field to update both copies and the server total.
+The **PageStore and WebSocket** gallery family contains four Rust lessons. Start with [Bidirectional Bag binding](http://127.0.0.1:8049/advanced_gallery/90-page_store/01_bidirectional). Edit either quantity and leave the field to update both copies and the server total.
 
 Each open page gets its own server Bag. A Rust lesson declares a `PAGE_STORE` factory, initializes its Bag and registers controllers for data paths or subscriptions for named topics. The host mounts these factories with `router_with_stores`. The bootstrap passes `websocketUrl` to the standard browser runtime. Snapshots, changes, publications and the JSONL answer to `main` travel through that connection. Connected frames and windows share their primary page’s socket. Publications to a different page require the same owner. The customer lesson returns its result to the originating browser page.
 
@@ -53,22 +55,16 @@ The adapter uses the `genro-bag` crate from crates.io. Use a Gramlot JS checkout
 
 ## Verify
 
-With the gallery running and Playwright installed in the examples checkout, run:
+Run `cargo test --features tree` to check the native shell, settings, wrapper dispatch and recipe builder. With the gallery running and Playwright installed in Examples, check search and settings in Chromium.
 
 ```sh
-node "$GRAMLOT_EXAMPLES/scripts/verify_rust_gallery.mjs" http://127.0.0.1:8049/
-node "$GRAMLOT_EXAMPLES/scripts/verify_rust_remote.mjs" http://127.0.0.1:8049/
-node "$GRAMLOT_EXAMPLES/scripts/verify_rust_upload.mjs" http://127.0.0.1:8049/
-node "$GRAMLOT_EXAMPLES/scripts/verify_rust_page_store.mjs" http://127.0.0.1:8049/
+node "$GRAMLOT_EXAMPLES/scripts/verify_global_search.mjs" http://127.0.0.1:8049/
+node "$GRAMLOT_EXAMPLES/scripts/verify_gallery_settings.mjs" http://127.0.0.1:8049/
 ```
-
-To verify the shared Chart index, run `node "$GRAMLOT_EXAMPLES/scripts/verify_chart_gallery_parity.mjs" PYTHON_ORIGIN NODE_ORIGIN RUST_ORIGIN` with all three local servers running. It opens every lesson through the index, renders its chart, checks the language tabs and tests switching catalogues.
-
-The first check opens each native lesson and compares their code tabs with the originals. The second exercises remote updates, invalid records, session isolation and close. The third checks ownership, cancellation, size and page-owned upload grants. The fourth opens all four PageStore lessons and checks their Rust code and interactive behavior. Set CHROME to an existing Chromium executable if needed.
 
 ## Database lessons in the Rust gallery
 
-In Advanced, open **State and customer**. The Rust page registers a page-local `dbSelect` endpoint for states and customers. Each request opens a read-only PostgreSQL transaction. Asqueel compiles the relation projection, bound search, ordering and limit. The gallery crate expects the local Asqueel checkout at `../../asqueel/asqueel-rs` relative to this server repository. The page uses the Base copy on the local PostgreSQL socket by default. Set `ASQUEEL_PG_DSN` when the database uses another connection.
+Set `ASQUEEL_PG_DSN` before starting the server to enable database routes. In Database, open **Linked state and customer selectors**. The Rust page registers a page-local `dbSelect` endpoint for states and customers. Each request opens a read-only PostgreSQL transaction. Asqueel compiles the relation projection, bound search, ordering and limit.
 
 The regression test starts a private PostgreSQL cluster, seeds synthetic customers, runs the compiled gallery, and compares complete HTTP responses with the Python gallery provider. It needs PostgreSQL tools on PATH and a Python environment with Asqueel, psycopg and gramlot-py-server. Pass the built binary and its matching runtime manifest. The optional final command exercises the gallery controls in Chromium through Playwright from the examples checkout.
 

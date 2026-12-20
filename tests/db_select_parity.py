@@ -16,7 +16,7 @@ import psycopg
 from gramlot.documents import read_answer
 from gramlot_py_server.gallery.base.service import create_database
 
-ROUTE = "/advanced_gallery/pages/81-asqueel/01-state_customers"
+ROUTE = "/asqueel_gallery/81-asqueel/01-state_customers"
 NAMES = ["00 Sola", "Alba", "Alba", "alBA", "Zeta Alba", "100%_vero", "100XXvero", "O'Neil", r"Via\Nord"]
 
 
