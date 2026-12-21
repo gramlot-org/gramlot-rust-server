@@ -345,6 +345,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(feature = "tree")]
+    #[test]
+    fn canvas_svg_accepts_a_movable_svg_group() {
+        use crate::kw;
+
+        let mut page = Vec::new();
+        let mut canvas = page.canvasSvg(kw! { height: "350px" });
+        let mut svg = canvas.svg(kw! { movable: true, width: 600, height: 280 });
+        svg.g(kw! { movable: true, moveId: "A" });
+        let bag = source(page).unwrap();
+        let group = bag.get_node("canvasSvg_0.svg_0.g_0").unwrap();
+        assert_eq!(group.node_tag.as_deref(), Some("g"));
+    }
+
     #[test]
     fn compound_keeps_native_values() {
         let value = compound(json!({"defaults": ["34::L", 34, null, true]})).into_value();

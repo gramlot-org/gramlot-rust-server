@@ -58,6 +58,7 @@ const files = {
     ...site.files,
     [server.runtimeUrl]: fileURLToPath(runtimeAsset()),
     [server.markdownUrl]: fileURLToPath(runtimeAsset('gramlot-markdown.js')),
+    [server.inspectorUrl]: createRequire(resolve(js, 'package.json')).resolve('@gramlot/gramlot/tools/inspector'),
 };
 async function addFiles(url, folder) {
     for (const entry of await readdir(folder, {withFileTypes: true})) {
@@ -77,16 +78,6 @@ if (examples) {
         files['/'+key+'/catalog.json'] = resolve(output, key+'-catalog.json');
     }
     await addFiles('', shell);
-    files['/'] = join(shell, 'index.html');
-    for (const key of ['tutorial_gallery','gallery','chart_gallery','advanced_gallery','asqueel_gallery']) {
-        files['/'+key+'/catalogue'] = join(shell, key, 'catalogue/index.html');
-    }
-    for (const key of Object.keys(files)) {
-        if (key.endsWith('/index.html') && key !== '/index.html') {
-            // The exported introduction pages use relative scripts from their directory.
-            files[key.slice(0,-'index.html'.length)] = files[key];
-        }
-    }
     for (const [path, profile] of Object.entries(profiles)) {
         templates[path] = await template(path);
         for (const url of [...profile.css, ...profile.js.map(resource => resource.url)]) {

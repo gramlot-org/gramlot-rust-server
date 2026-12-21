@@ -10,22 +10,19 @@ try {
     const failures = [];
     page.on('pageerror', error => failures.push(error.message));
     const base = process.argv[2];
-    await page.goto(base + '/advanced_gallery/catalogue');
-    await page.getByRole('button',{name:'Expand Database demos',exact:true}).click();
-    async function open(title, key, source, helpers, folder) {
-        const item = page.getByRole('treeitem', {name:title,exact:true});
-        if (folder) await page.getByRole('button',{name:'Expand '+folder,exact:true}).click();
-        await item.click();
-        await page.getByRole('tab',{name:'Code', exact:true}).click();
-        const editor = page.locator('#code-'+key);
-        await editor.locator('.cm-content').waitFor();
-        const expected = await readFile(resolve(process.env.GRAMLOT_EXAMPLES, 'src/gramlot_examples/base/pages', source), 'utf8');
-        assert.equal(await editor.evaluate(e => e.editor.view.state.doc.toString()), expected);
-        for (const helper of helpers) await page.getByRole('tab',{name:helper,exact:true}).waitFor();
-        await page.getByRole('tab',{name:'Example',exact:true}).click();
-        const iframe=page.locator('#frame-'+key);
-        await iframe.waitFor();
-        return iframe.contentFrame();
+    await page.goto(base + '/database_gallery/');
+    async function open(title, source, helpers) {
+        await page.getByRole('searchbox').fill(title);
+        await page.getByText(title, {exact:true}).click();
+        const url = '/asqueel_gallery/' + source.slice(0, -3) + '?wrapper=data,gallery';
+        const lesson = page.frameLocator('iframe[src="'+url+'"]');
+        await lesson.getByRole('tab',{name:'Code', exact:true}).click();
+        const editor = lesson.locator('pre:visible').filter({hasText:'pub fn main()'}).first();
+        const expected = await readFile(resolve(process.env.GRAMLOT_EXAMPLES, 'src/gramlot_examples/asqueel_gallery/pages', source), 'utf8');
+        assert.equal(await editor.textContent(), expected);
+        for (const helper of helpers) await lesson.getByRole('tab',{name:helper,exact:true}).waitFor();
+        await lesson.getByRole('tab',{name:'Example',exact:true}).click();
+        return lesson;
     }
     function rpc(name, predicate=()=>true) {
         return page.waitForResponse(r => {
@@ -34,7 +31,7 @@ try {
             return q.name===name && predicate(q.params);
         });
     }
-    const multi = await open('Multiple customers','base-asqueel-04','81-asqueel/02-checkbox_customers.rs',['database.rs','db_select.rs'],'Asqueel selectors');
+    const multi = await open('Selecting multiple customers','81-asqueel/02-checkbox_customers.rs',['database.rs','db_select.rs']);
     const state = multi.getByRole('combobox',{name:'State',exact:true});
     await state.waitFor();
     const complete = rpc('dbSelect',p=>p.dbtable==='customers' && p.state==='IT' && p.limit===null);
@@ -60,7 +57,7 @@ try {
     await multi.getByRole('option',{name:'France'}).click();
     assert.equal((await (await empty).json()).value.rows.length,0);
     await multi.locator('p').filter({hasText:chosen.join(',')}).waitFor();
-    const grid = await open('Grid on a database query','base-asqueel-03','82-grid-database/02-invoice_rows.rs',['database.rs']);
+    const grid = await open('Displaying query results in a grid','82-grid-database/02-invoice_rows.rs',['database.rs']);
     const count = grid.locator('#db-grid-count');
     await count.filter({hasText:'128'}).waitFor();
     await grid.locator('#db-grid-requested').filter({hasText:'1000'}).waitFor();
