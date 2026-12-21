@@ -4,6 +4,8 @@ pub mod asqueel_relations;
 pub mod attachments;
 pub mod bag;
 pub mod documents;
+#[cfg(feature = "tree")]
+pub mod multi_frame;
 pub mod page_store;
 pub mod recipe;
 pub mod source;
@@ -100,6 +102,13 @@ pub struct Source {
     pub build: fn(&Value) -> Result<Vec<El>, String>,
 }
 
+/// A named Source transformation declared by the page. The first selected wrapper
+/// encloses the other wrappers and the result of main.
+pub struct Wrapper {
+    pub name: &'static str,
+    pub build: fn(Vec<El>) -> Vec<El>,
+}
+
 pub struct Page {
     pub path: &'static str,
     pub title: String,
@@ -135,7 +144,7 @@ struct Session {
 /// for its owner renew it. A page with a call in progress does not expire (GC-230 §010).
 struct Host {
     runtime: Runtime,
-    pages: HashMap<&'static str, Page>,
+    pages: HashMap<&'static str, (Page, &'static [Wrapper])>,
     stores: HashMap<&'static str, page_store::Factory>,
     sessions: Mutex<HashMap<String, Session>>,
     /// The number of calls in progress of each page. Lock it only while `sessions` is locked, or alone.
@@ -190,11 +199,25 @@ pub fn router_with_stores(
     runtime: &Path,
     pages: Vec<(Page, Option<page_store::Factory>)>,
 ) -> std::io::Result<Router> {
+    router_with_wrappers(
+        runtime,
+        pages
+            .into_iter()
+            .map(|(page, store)| (page, store, &[][..]))
+            .collect(),
+    )
+}
+
+/// Mount pages with their own stores and allowed main Source wrappers.
+pub fn router_with_wrappers(
+    runtime: &Path,
+    pages: Vec<(Page, Option<page_store::Factory>, &'static [Wrapper])>,
+) -> std::io::Result<Router> {
     let mut stores = HashMap::new();
     let runtime = serde_json::from_slice(&std::fs::read(runtime)?)?;
     let mut routes = Router::new();
     let mut registry = HashMap::new();
-    for (page, factory) in pages {
+    for (page, factory, wrappers) in pages {
         if let Some(factory) = factory {
             stores.insert(page.path, factory);
         }
@@ -205,7 +228,7 @@ pub fn router_with_stores(
         routes = routes
             .route(path, page_route.clone())
             .route(&index, page_route);
-        registry.insert(path, page);
+        registry.insert(path, (page, wrappers));
     }
     let host = Host {
         runtime,
@@ -295,6 +318,7 @@ async fn open_page(State(host): Shared, headers: HeaderMap, path: &'static str) 
         },
     );
     let title = host.pages[path]
+        .0
         .title
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -398,7 +422,7 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String
                 ));
             }
             let result = upload::control(
-                &host.pages[session.path],
+                &host.pages[session.path].0,
                 &session.state,
                 session.chat_files.as_ref(),
                 &mut session.uploads,
@@ -423,12 +447,44 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String
         host,
         page_id: page_id.into(),
     };
-    run_call(&host.pages[path], state, request).await
+    let (page, wrappers) = &host.pages[path];
+    run_call(page, wrappers, state, request).await
+}
+
+/// Validate the whole selection before invoking the page or any wrapper.
+fn select_wrappers<'a>(
+    available: &'a [Wrapper],
+    selection: &Value,
+) -> Result<Vec<&'a Wrapper>, String> {
+    let invalid = || "Invalid wrapper selection".to_owned();
+    let names = selection.as_str().ok_or_else(invalid)?;
+    if !names.split(',').all(|name| {
+        name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    }) {
+        return Err(invalid());
+    }
+    names
+        .split(',')
+        .map(|name| {
+            available
+                .iter()
+                .find(|wrapper| wrapper.name == name)
+                .ok_or_else(|| format!("Unknown wrapper: {name}"))
+        })
+        .collect()
 }
 
 /// Run the fragment or endpoint of the request on the page of `path`. `name` is `main`, a source
 /// of the page or a data endpoint of the page.
-async fn run_call(page: &Page, state: PageState, request: &Value) -> Result<String, StatusCode> {
+async fn run_call(
+    page: &Page,
+    wrappers: &'static [Wrapper],
+    state: PageState,
+    request: &Value,
+) -> Result<String, StatusCode> {
     let field = |key: &str| request[key].as_str().expect("checked by dispatch");
     let (id, kind, name) = (field("id"), field("contentType"), field("name"));
     let error =
@@ -462,9 +518,22 @@ async fn run_call(page: &Page, state: PageState, request: &Value) -> Result<Stri
         });
     }
     let nodes = if name == "main" {
-        tokio::task::spawn_blocking(page.main)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        let selected = match request["params"].get("wrapper") {
+            Some(value) => match select_wrappers(wrappers, value) {
+                Ok(selected) => selected,
+                Err(message) => return Ok(error("not_found", "SourceNotFound", message)),
+            },
+            None => Vec::new(),
+        };
+        let main = page.main;
+        tokio::task::spawn_blocking(move || {
+            selected
+                .into_iter()
+                .rev()
+                .fold(main(), |nodes, wrapper| (wrapper.build)(nodes))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     } else if let Some(source) = page.sources.iter().find(|source| source.name == name) {
         match (source.build)(&request["params"]) {
             Ok(nodes) => nodes,
@@ -618,7 +687,7 @@ mod tests {
                 files: HashMap::new(),
                 templates: HashMap::new(),
             },
-            pages: HashMap::from([(PATH, page)]),
+            pages: HashMap::from([(PATH, (page, &[][..]))]),
             stores: HashMap::new(),
             sessions: Mutex::default(),
             page_calls: Mutex::default(),
@@ -747,6 +816,69 @@ mod tests {
             answer("1", "data", Ok(value)),
             "{\"__envelope\":{\"id\":\"1\",\"contentType\":\"data\",\"value\":{\"t\":\"x::L\",\"n\":null},\"__blocks\":0}}\n"
         );
+    }
+
+    #[tokio::test]
+    async fn main_uses_only_the_selected_page_wrappers_in_order() {
+        use recipe::el;
+        static WRAPPERS: [Wrapper; 2] = [
+            Wrapper {
+                name: "outer",
+                build: |nodes| vec![el("div").cs(nodes)],
+            },
+            Wrapper {
+                name: "inner2",
+                build: |nodes| vec![el("section").cs(nodes)],
+            },
+        ];
+        let host = host();
+        let page = &host.pages[PATH].0;
+        let mut request = json!({"id":"1","name":"main","contentType":"source","params":{}});
+        let plain = run_call(page, &WRAPPERS, PageState::default(), &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            plain,
+            answer(
+                "1",
+                "source",
+                Ok(genro_bag::Value::Bag(recipe::source(vec![]).unwrap()))
+            )
+        );
+        request["params"]["wrapper"] = json!("outer,inner2");
+        let wrapped = run_call(page, &WRAPPERS, PageState::default(), &request)
+            .await
+            .unwrap();
+        let expected = recipe::source(vec![el("div").c(el("section"))]).unwrap();
+        assert_eq!(
+            wrapped,
+            answer("1", "source", Ok(genro_bag::Value::Bag(expected)))
+        );
+        for invalid in [
+            json!(""),
+            json!("inner2,"),
+            json!("Outer"),
+            json!("outer, missing"),
+            json!(null),
+            json!(1),
+        ] {
+            request["params"]["wrapper"] = invalid;
+            let response = run_call(page, &WRAPPERS, PageState::default(), &request)
+                .await
+                .unwrap();
+            assert!(response.contains("Invalid wrapper selection"));
+        }
+        request["params"]["wrapper"] = json!("outer,unknown");
+        let response = run_call(page, &WRAPPERS, PageState::default(), &request)
+            .await
+            .unwrap();
+        assert!(response.contains("Unknown wrapper: unknown"));
+        assert!(response.contains("SourceNotFound"));
+        request["params"]["wrapper"] = json!("outer");
+        let response = run_call(page, &[], PageState::default(), &request)
+            .await
+            .unwrap();
+        assert!(response.contains("Unknown wrapper: outer"));
     }
 
     #[test]

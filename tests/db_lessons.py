@@ -25,7 +25,7 @@ GRID = "82-grid-database/02-invoice_rows"
 
 def endpoint(url, lesson):
     http = build_opener(HTTPCookieProcessor(CookieJar()))
-    page = http.open(url + "/advanced_gallery/pages/" + lesson).read().decode()
+    page = http.open(url + "/asqueel_gallery/" + lesson).read().decode()
     config = json.loads(re.search(r'new PageBootstrap\((\{.*?\})\)\.run\(', page)[1])["config"]
 
     def call(name, **params):

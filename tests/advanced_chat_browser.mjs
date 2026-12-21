@@ -71,7 +71,7 @@ try {
     const page = await browser.newPage();
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(10000);
-    const url = stem => origin+'/advanced_gallery/pages/'+stem;
+    const url = stem => origin+'/advanced_gallery/'+stem;
     const editor=page.getByRole('textbox',{name:'Message',exact:true});
     const send=async text=>{await editor.fill(text);await page.getByRole('button',{name:'Send',exact:true}).click();};
     const replies=page.locator('article[data-role="assistant"]');
