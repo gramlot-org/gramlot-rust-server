@@ -52,10 +52,10 @@ pub fn relation_tree(parent: &mut impl Pane, datapath: &str, table: &str, id: &s
     let mut actions = tree
         .rowActions(kw! {position:"end",actionState:"treeFavoriteActionState",state:"^.favorites"});
     actions
-        .button(kw! {rowAction:"favorite",icon:"♡",title:"Add favorite"})
+        .button(kw! {rowAction:"favorite",icon:"bookmark",title:"Add favorite"})
         .dataController(kw! {func:"treeFavoriteToggle",favoriteKey:key});
     actions
-        .button(kw! {icon:"ⓘ",title:"Inspect attributes"})
+        .button(kw! {icon:"info",title:"Inspect attributes"})
         .dataController(kw! {func:"treeInspect"});
 }
 
@@ -65,6 +65,18 @@ mod tests {
 
     /// The payload that Python writes for `TreeStoreResolver()`, gramlot core `src/gramlot/tree_store.py`.
     const PYTHON_PAYLOAD: &str = r#"::RSLV:{"resolver_module":"gramlot.tree_store","resolver_class":"TreeStoreResolver","args":[],"kwargs":{"cache_time":-1,"read_only":null,"retry_policy":null,"as_bag":null}}"#;
+
+    #[test]
+    fn relation_actions_use_registered_icon_names() {
+        let mut root = Vec::new();
+        relation_tree(&mut root, "model", "invc.customer", "invoice-model-tree");
+        let source = crate::recipe::source(root).unwrap();
+        for (index, icon) in ["bookmark", "info"].iter().enumerate() {
+            let path = format!("div_0.tree_0.rowActions.button_{index}");
+            let button = source.get_node(&path).unwrap();
+            assert_eq!(button.attrs["icon"], Value::from(*icon));
+        }
+    }
 
     #[test]
     fn a_branch_carries_the_python_payload() {
