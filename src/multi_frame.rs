@@ -151,7 +151,7 @@ impl<'a> IndexPage<'a> {
         left.dataController(kw!{func:"gramlot_index.indexNavigationChange",subscribe_indexNavigation_closable_change:true});
         search_field(&mut left, "^.navigationSearch", true);
         let tree = SourceReference::new();
-        left.tree(kw!{node_label:"tree",class:"tree-inset",storepath:".navigation",labelAttribute:"title",hideValues:true,navigation:true,selectedPath:"^.navigationSelection",searchText:"^.navigationSearch"}).with_reference(&tree);
+        left.tree(kw!{node_label:"tree",class:"tree-inset",storepath:".navigation",labelAttribute:"title",hideValues:true,navigation:true,selectedPath:"^.navigationSelection",searchText:"^.navigationSearch",searchAttributes:"tags"}).with_reference(&tree);
         tools(&mut left);
         let mut center = layout.contentPane(kw! {region:"center",node_label:"center"});
         center.stackContainer(kw! {node_label:"tabs",height:"100%",selectedPage:"^.active"});
@@ -357,9 +357,9 @@ mod tests {
             |_| {},
         );
         let source = crate::recipe::source(nodes).unwrap();
-        assert!(source
-            .get_node("framePane_0.center.div_0.frame.left.tree")
-            .is_some());
+        let tree = source.get_node("framePane_0.center.div_0.frame.left.tree").unwrap();
+        assert_eq!(tree.attrs["searchAttributes"], genro_bag::Value::from("tags"));
+        assert_eq!(tree.attrs["searchText"], genro_bag::Value::from("^.navigationSearch"));
     }
 
     #[test]
