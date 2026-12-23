@@ -164,6 +164,25 @@ impl DocumentStore {
         Ok(())
     }
 
+    /// A null revision creates a new file. Replacements require its current digest.
+    pub fn save_site_document(&self, p: &Value) -> Result<DataValue> {
+        if !self.writable {
+            return Err("Remote editing is disabled".into());
+        }
+        let name = field(p, "path")?;
+        let previous = match p.get("revision") {
+            Some(Value::Null) => None,
+            Some(Value::String(rev)) => Some(rev.as_str()),
+            _ => return Err("Expected document revision or null".into()),
+        };
+        let data = crate::bag::read_bag(field(p, "data")?)?;
+        let xml = data.to_legacy_xml()?;
+        // Never replace an existing document with unreadable XML.
+        Bag::from_xml(registry(), &xml)?;
+        let revision = self.persist(name, &xml, previous)?;
+        Ok(json!({"path":name,"savedPkey":name,"revision":revision}).into())
+    }
+
     pub fn delete_file_rows(&self, p: &Value) -> Result<DataValue> {
         if !self.writable {
             return Err("Remote editing is disabled".into());

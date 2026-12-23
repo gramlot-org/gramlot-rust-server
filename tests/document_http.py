@@ -81,3 +81,45 @@ with tempfile.TemporaryDirectory() as folder:
     with host(folder,'read') as rpc:
         assert rpc('getFileSystemSelection',selection)==[]
         print('PASS empty selection after restart')
+
+    def draft(title, revision):
+        fields = [('title',title),('date','2026-12-23::D'),('n',0),('b',False),
+                  ('v','::NN'),('p','12.50::N'),('nested','::X')]
+        rows = [[[],k,None,v,{}] for k,v in fields]
+        rows.append([['nested'],'note',None,'ملاحظة',{}])
+        return dict(path=path.name,revision=revision,data=json.dumps(dict(rows=rows))+'::X')
+    def assert_saved(result):
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+        assert result==dict(path=path.name,savedPkey=path.name,revision=digest)
+        return digest
+
+    first=draft('A & B',None)
+    with host(folder,'read') as rpc:
+        rpc('saveSiteDocument',first,error='application_error')
+        assert not path.exists()
+    with host(folder,'write') as rpc:
+        rpc('saveSiteDocument',dict(first,path='../invalid.xml'),error='application_error')
+        rpc('saveSiteDocument',dict(first,data='no Bag'),error='application_error')
+        created=assert_saved(rpc('saveSiteDocument',first))
+        rpc('saveSiteDocument',first,error='application_error')
+        print('PASS create and duplicate protection')
+    with host(folder,'write') as rpc:
+        row, = rpc('getFileSystemSelection',selection)
+        assert row[4]['title']=='A & B' and row[4]['revision']==created
+        assert not row[4]['_protect_write']
+        updated=assert_saved(rpc('saveSiteDocument',draft('Secondo',created)))
+        assert created!=updated
+        rpc('saveSiteDocument',draft('Stale',created),error='application_error')
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==updated
+        print('PASS restart, update and stale write rejected')
+    with host(folder,'read') as rpc:
+        rows=rpc('getSiteDocument',dict(path=path.name))
+        fields={r[1]:r[3] for r in rows if r[0]==['content']}
+        assert fields==dict(title='Secondo',date='2026-12-23::D',n=0,b=False,v='::NN',p='12.50::N',nested='::X'),fields
+        assert any(r[0]==['content','nested'] and r[3]=='ملاحظة' for r in rows)
+        rpc('saveSiteDocument',draft('Forbidden',updated),error='application_error')
+        print('PASS restart preserves nested Bag, date, boolean, decimal, null and Unicode')
+    with host(folder,'write') as rpc:
+        rpc('deleteFileRows',dict(files=path.name,revision=updated))
+        assert not path.exists()
+        print('PASS delete after update')

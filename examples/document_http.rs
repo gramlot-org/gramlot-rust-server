@@ -14,11 +14,12 @@ static STORE: LazyLock<DocumentStore> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static RPC: [Endpoint; 3] = [
+static RPC: [Endpoint; 4] = [
     Endpoint::new("getFileSystemSelection", |_, p| {
         STORE.get_file_system_selection(p)
     }),
     Endpoint::new("getSiteDocument", |_, p| STORE.get_site_document(p)),
+    Endpoint::new("saveSiteDocument", |_, p| STORE.save_site_document(p)),
     Endpoint::new("deleteFileRows", |_, p| STORE.delete_file_rows(p)),
 ];
 fn page() -> Vec<El> {
