@@ -30,6 +30,12 @@ pub fn pane_methods(_: TokenStream) -> TokenStream {
                     FrameGrid(self.append_element(el(#name).attrs(attrs)))
                 }
             });
+        } else if matches!(name, "frameForm" | "linkedForm") {
+            methods.extend(quote! {
+                fn #ident(&mut self, attrs: Kwargs<AttrValue>) -> FrameForm<'_> {
+                    FrameForm(self.append_element(el(#name).attrs(attrs)))
+                }
+            });
         } else {
             methods.extend(quote! {
                 fn #ident(&mut self, attrs: Kwargs<AttrValue>) {

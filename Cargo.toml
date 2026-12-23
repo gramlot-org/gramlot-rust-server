@@ -1,6 +1,6 @@
 [package]
 name = "gramlot-rust-server"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Rust server for Gramlot pages: native Rust page recipes, Data Bags and PageStore"
@@ -19,9 +19,9 @@ required-features = ["tree"]
 [dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
 genro-toolbox = "0.1"
-gramlot-tree = { version = "0.6.0", path = "tree", optional = true }
+gramlot-tree = { version = "0.7.0", path = "tree", optional = true }
 axum = { version = "0.8", features = ["ws"] }
-genro-bag = "0.2"
+genro-bag = "0.2.1"
 regex = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -32,3 +32,6 @@ getrandom = "0.4"
 http-body-util = "0.1"
 tempfile = "3"
 tokio-util = { version = "0.7", features = ["io"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

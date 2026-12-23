@@ -97,7 +97,18 @@ GRAMLOT_EXAMPLES="$EXAMPLES" GRAMLOT_DOCS_ROOT="$CORE/docs_llm" node tests/advan
 python tests/pagestore_stream.py http://127.0.0.1:8049
 ```
 
+## Document forms
+
+Use `fsStore` on an attribute-row grid and `linkedForm` with the document
+store. Register the four document endpoints only on the pages that need them.
+The [HTTP test page](examples/document_http.rs) shows the endpoint list,
+folder alias and host-controlled write policy. Documents are GenRoBag XML.
+Updates and deletions require the revision returned by the last read.
+
 ## Release
+
+Development checks compare the vocabulary with the core's `develop` branch.
+Checks targeting `main` require a core release tag with the same major and minor.
 
 The MAJOR and MINOR of the version are those of the Gramlot core. Before a release, write `tree/tree.json` again from that core, with its `js` dependencies installed and its runtime built:
 
