@@ -23,6 +23,7 @@ jobs:
           set -eu
           (while true; do df -k . | tail -1 >> "$RUNNER_TEMP/usage"; sleep 3; done) &
           trap 'kill $!; awk "NR==1 {b=\$3} \$3>m {m=\$3} END {print \"peak growth KiB\",m-b}" "$RUNNER_TEMP/usage"' EXIT
-          cargo tree --features asqueel | grep -E 'asqueel |genro-bag '
-          cargo test --features asqueel --lib virtual_selection -- --ignored
-          sha256sum target/debug/deps/gramlot_rust_server-* | head
+          cargo tree --features asqueel,tree | grep -E 'asqueel |genro-bag '
+          cargo test --features asqueel,tree --lib fieldcell_tests
+          cargo test --features asqueel,tree --lib virtual_selection -- --ignored
+          find target/debug -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
