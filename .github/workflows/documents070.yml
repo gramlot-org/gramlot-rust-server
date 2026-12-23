@@ -1,0 +1,23 @@
+name: Rust XML document store
+on:
+  push:
+    branches: [ci/rust-documents-070]
+permissions:
+  contents: read
+jobs:
+  documents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo -V
+          (while true; do df -k --output=used . | tail -1 >> "$RUNNER_TEMP/space"; sleep 1; done) &
+          monitor=$!
+          trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
+          cargo tree --features tree | grep -E 'gramlot-|genro-'
+          cargo test --features tree
