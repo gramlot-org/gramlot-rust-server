@@ -1,0 +1,28 @@
+name: Virtual selection validation
+on:
+  push:
+    branches: [ci/070-virtual-selection]
+permissions:
+  contents: read
+jobs:
+  invoices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: localtest
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ASQUEEL_PG_DSN: host=localhost user=postgres password=localtest dbname=postgres
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -eu
+          (while true; do df -k . | tail -1 >> "$RUNNER_TEMP/usage"; sleep 3; done) &
+          trap 'kill $!; awk "NR==1 {b=\$3} \$3>m {m=\$3} END {print \"peak growth KiB\",m-b}" "$RUNNER_TEMP/usage"' EXIT
+          cargo tree --features asqueel | grep -E 'asqueel |genro-bag '
+          cargo test --features asqueel --lib virtual_selection -- --ignored
+          sha256sum target/debug/deps/gramlot_rust_server-* | head
