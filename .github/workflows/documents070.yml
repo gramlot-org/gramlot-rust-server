@@ -12,12 +12,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: genro-org/genro-bag-rs
-          ref: ci/document-xml-070
-          path: candidate-bag
-          persist-credentials: false
       - run: |
           set -euo pipefail
           git rev-parse HEAD
@@ -25,10 +19,9 @@ jobs:
           (while true; do df -k --output=used . | tail -1 >> "$RUNNER_TEMP/space"; sleep 1; done) &
           monitor=$!
           trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
-          git -C candidate-bag rev-parse HEAD
-          # Joint verification only. No path dependency in the distributed manifest.
-          mkdir -p .cargo
-          printf '[patch.crates-io]\ngenro-bag = { path = "candidate-bag" }\n' > .cargo/config.toml
+          cargo metadata --format-version 1 --features tree > "$RUNNER_TEMP/resolved.json"
+          jq -e '[.packages[]|select(.name=="genro-bag")|[.version,.source]]==[["0.2.1","registry+https://github.com/rust-lang/crates.io-index"]]' "$RUNNER_TEMP/resolved.json"
+          echo "9878e075d6a373c5693805dff379e7c657953d159d839c71e33a81b72a9c9d33  $(echo "$HOME"/.cargo/registry/cache/index.crates.io-*/genro-bag-0.2.1.crate)" | sha256sum -c -
           cargo tree --features tree | grep -E 'gramlot-|genro-'
           cargo test --features tree
           sha256sum target/debug/examples/document_http

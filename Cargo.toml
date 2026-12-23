@@ -21,7 +21,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 genro-toolbox = "0.1"
 gramlot-tree = { version = "0.7.0", path = "tree", optional = true }
 axum = { version = "0.8", features = ["ws"] }
-genro-bag = "0.2"
+genro-bag = "0.2.1"
 regex = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
