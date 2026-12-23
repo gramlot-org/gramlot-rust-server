@@ -47,6 +47,7 @@ impl VirtualSelectionStore {
             cached: false,
             records: vec![],
             resident: vec![],
+            groups: None,
             total: 0,
             revision: 0,
             seed: String::new(),
@@ -75,11 +76,8 @@ impl VirtualSelectionStore {
                     b.set_item("error", error).unwrap();
                     b
                 });
-                if let Some(Value::Bag(groups)) = result.get_item_static("groups") {
+                if let Some(groups) = state.groups.take() {
                     data.set_item("selection_groups", groups)?;
-                }
-                if !state.cached {
-                    data.set_item("selection_groups", Bag::new())?;
                 }
                 data.set_item("selection_window", result)
             })
@@ -98,6 +96,7 @@ struct Selection {
     cached: bool,
     records: Vec<Attrs>,
     resident: Vec<Attrs>,
+    groups: Option<Bag>,
     total: i64,
     revision: i64,
     seed: String,
@@ -172,10 +171,7 @@ impl Selection {
         if self.client.is_none() {
             let dsn =
                 std::env::var("ASQUEEL_PG_DSN").map_err(|_| "Missing database configuration")?;
-            let mut client = Client::connect(&dsn, NoTls).map_err(|e| e.to_string())?;
-            client
-                .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE")
-                .map_err(|e| e.to_string())?;
+            let client = Client::connect(&dsn, NoTls).map_err(|e| e.to_string())?;
             self.table = Some((self.spec.table)()?);
             self.client = Some(client);
         }
@@ -363,6 +359,30 @@ impl Selection {
                 self.timings[3] = elapsed(tick);
                 self.total = self.resident.len() as i64;
             }
+            if changed || seed != self.seed {
+                if let Some(field) = self.spec.group_by {
+                    let mut counts: Vec<(Value, i64)> = Vec::new();
+                    for record in &self.resident {
+                        let value = record.get(field).ok_or("Invalid grouping column")?;
+                        if let Some((_, n)) = counts.iter_mut().find(|(key, _)| key == value) {
+                            *n += 1;
+                        } else {
+                            counts.push((value.clone(), 1));
+                        }
+                    }
+                    groups = Some(
+                        counts
+                            .into_iter()
+                            .map(|(value, n)| {
+                                let mut attrs = Attrs::new();
+                                attrs.insert("dimension".into(), value);
+                                attrs.insert("nrows".into(), Value::from(n));
+                                attrs
+                            })
+                            .collect(),
+                    );
+                }
+            }
             records = self.resident.clone();
             start = 0;
         }
@@ -385,9 +405,7 @@ impl Selection {
                 n.attrs = attrs;
                 grouped.append_node(n);
             }
-            result
-                .set_item("groups", grouped)
-                .map_err(|e| e.to_string())?;
+            self.groups = Some(grouped);
         }
         let put = |e: genro_bag::BagError| e.to_string();
         result
@@ -476,7 +494,7 @@ mod tests {
             fields: &["id", "state"],
             columns: "$id,$state",
             order_by: "$id",
-            limits: &[500000],
+            limits: &[100, 500000],
             threshold: 100,
             group_by: Some("state"),
         }
@@ -492,12 +510,14 @@ mod tests {
         }
         req.set_item("start", 0_i64).unwrap();
         req.set_item("count", 200_i64).unwrap();
+        req.set_item("limit", "100").unwrap();
+        let small = state.window(&req).unwrap();
+        assert_eq!(integer(&small, "window.total").unwrap(), 100);
+        assert_eq!(state.groups.take().unwrap().len(), 2);
+        req.set_item("limit", "500000").unwrap();
         let first = state.window(&req).unwrap();
         assert_eq!(integer(&first, "window.total").unwrap(), 410429);
-        assert!(matches!(
-            first.get_item_static("groups"),
-            Some(Value::Bag(_))
-        ));
+        assert_eq!(state.groups.take().unwrap().len(), 2);
         client
             .batch_execute("DROP TABLE billing.invoice_row")
             .unwrap();
@@ -507,9 +527,7 @@ mod tests {
         req.set_item("seed", "WA").unwrap();
         let filtered = state.window(&req).unwrap();
         assert_eq!(integer(&filtered, "window.total").unwrap(), 205214);
-        let Some(Value::Bag(groups)) = filtered.get_item_static("groups") else {
-            panic!()
-        };
+        let groups = state.groups.take().unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(
             client
