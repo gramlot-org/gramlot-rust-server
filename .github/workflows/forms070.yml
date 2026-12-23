@@ -1,0 +1,45 @@
+name: Rust Forms 0.7 qualification
+on:
+  push:
+    branches: [ci/rust-forms-070]
+permissions:
+  contents: read
+jobs:
+  cargo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: gramlot-org/gramlot-examples
+          ref: 6a33af9f3b860beb8083065bbdd30dd592c1d6c5
+          path: examples-source
+          persist-credentials: false
+      - name: Test server, tree and Gallery
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo -V
+          rustc -V
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          (while true; do df -k --output=used . | tail -1 >> "$RUNNER_TEMP/space"; sleep 2; done) &
+          monitor=$!
+          trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
+          cargo tree | grep -E 'genro-|gramlot-'
+          cargo test --features tree
+          cargo test --no-default-features
+          cargo package --manifest-path tree/Cargo.toml
+          sha256sum "$CARGO_TARGET_DIR"/package/*.crate
+          cargo test --manifest-path tree/Cargo.toml
+          export GRAMLOT_EXAMPLES="$PWD/examples-source"
+          export GRAMLOT_GALLERY_CATALOG="$RUNNER_TEMP/guide/catalog.json"
+          export GRAMLOT_GALLERY_ROUTES="$RUNNER_TEMP/guide/routes.rs"
+          (cd examples-source && npm install --no-audit --no-fund --package-lock=false && npm ls @gramlot/gramlot && npm run build)
+          node examples-source/scripts/prepare-guide-rust.mjs "$RUNNER_TEMP/guide"
+          cargo tree --manifest-path gallery/Cargo.toml | grep -E 'genro-|gramlot-|asqueel '
+          cargo test --manifest-path gallery/Cargo.toml
