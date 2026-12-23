@@ -4,6 +4,7 @@ pub mod asqueel_relations;
 pub mod attachments;
 pub mod bag;
 pub mod documents;
+pub mod document_store;
 #[cfg(feature = "tree")]
 pub mod multi_frame;
 pub mod page_store;

@@ -15,25 +15,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Without GRAMLOT_JS the build uses tree/tree.json, as a build from crates.io does.
-      - run: cargo test --features tree
-      - run: cargo package --manifest-path tree/Cargo.toml
+      - name: Test native forms and the document lifecycle
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo -V
+          (while true; do df -k --output=used . | tail -1 >> "$RUNNER_TEMP/space"; sleep 2; done) &
+          monitor=$!
+          trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
+          cargo tree --features tree | grep -E 'gramlot-|genro-'
+          cargo test --features tree
+          sha256sum target/debug/examples/document_http
+          python3 -u tests/document_http.py target/debug/examples/document_http
+          cargo test --no-default-features
+          cargo package --manifest-path tree/Cargo.toml
+          sha256sum tree/target/package/*.crate
 
   vocabulary:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Find the newest Gramlot core tag with the MAJOR.MINOR of the crate
+      - name: Select core develop for development and the matching release tag for main
         id: core
         run: |
+          if [[ "${{ github.base_ref || github.ref_name }}" == develop ]]; then
+            echo "ref=develop" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           version=$(cargo metadata --no-deps --format-version 1 --manifest-path tree/Cargo.toml | jq -r '.packages[0].version')
           range="${version%.*}"
           tag=$(git ls-remote --tags --refs --sort=-v:refname https://github.com/gramlot-org/gramlot.git "v$range.*" | head -1 | sed 's|.*refs/tags/||')
           test -n "$tag" || { echo "No Gramlot core tag v$range.*"; exit 1; }
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: gramlot-org/gramlot
-          ref: ${{ steps.core.outputs.tag }}
+          ref: ${{ steps.core.outputs.ref }}
           path: gramlot-core
       - uses: actions/setup-node@v4
         with:
@@ -41,9 +58,10 @@ jobs:
       - name: Build the Gramlot core runtime
         working-directory: gramlot-core/js
         run: |
+          git rev-parse HEAD
           npm ci
           npm run build
-      - name: Compare tree/tree.json with the vocabulary of ${{ steps.core.outputs.tag }}
+      - name: Compare tree/tree.json with the vocabulary of ${{ steps.core.outputs.ref }}
         run: |
           node tree/grammar.mjs "$PWD/gramlot-core/js" "$RUNNER_TEMP/tree.json"
-          cmp tree/tree.json "$RUNNER_TEMP/tree.json" || { echo "tree/tree.json is not the vocabulary of ${{ steps.core.outputs.tag }}"; exit 1; }
+          cmp tree/tree.json "$RUNNER_TEMP/tree.json" || { echo "tree/tree.json is not the vocabulary of ${{ steps.core.outputs.ref }}"; exit 1; }
