@@ -88,6 +88,17 @@ impl Pane for Child<'_> {
     }
 }
 
+/// The record pane of a frameForm or linkedForm.
+#[cfg(feature = "tree")]
+pub struct FrameForm<'a>(Child<'a>);
+
+#[cfg(feature = "tree")]
+impl FrameForm<'_> {
+    pub fn record(&mut self) -> Child<'_> {
+        self.0.append_element(el("record"))
+    }
+}
+
 /// The accessors of the frame that frameGrid composes (Python `frame.grid`, `frame.top`,
 /// `frame.bottom`). `GramlotBuilder::main` resolves each accessor against the frame.
 #[cfg(feature = "tree")]
@@ -299,6 +310,26 @@ impl GramlotBuilder {
             children,
         } = element;
         let node = match tag.as_str() {
+            "fsStore" => self.fs_store(parent.ok_or("fsStore requires a grid")?, attrs)?,
+            "formStore" => self.form_store(parent.ok_or("formStore requires a parent")?, attrs)?,
+            "frameForm" | "linkedForm" => {
+                let (frame, record) = if tag == "frameForm" {
+                    self.frame_form(parent, attrs)?
+                } else {
+                    self.linked_form(parent.ok_or("linkedForm requires a grid")?, attrs)?
+                };
+                self.set_attr(&frame, updates);
+                for accessor in children {
+                    if accessor.tag != "record" {
+                        return Err(format!("{tag} has no accessor '{}'", accessor.tag));
+                    }
+                    self.set_attr(&record, accessor.updates);
+                    for child in accessor.children {
+                        self.build_element(Some(&record), child)?;
+                    }
+                }
+                return Ok(());
+            }
             "frameGrid" => {
                 let frame = self.frame_grid(parent, attrs)?;
                 for accessor in children {
