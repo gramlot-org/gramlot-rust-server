@@ -80,6 +80,13 @@ impl Projection {
         }
         p
     }
+    pub fn numeric_fields(&self) -> Vec<String> {
+        self.cells
+            .iter()
+            .filter(|c| matches!(c.kind.as_str(), "I" | "L" | "N" | "R" | "F"))
+            .map(|c| c.field.clone())
+            .collect()
+    }
     pub fn fields(&self, spec: &VirtualSelectionStore) -> Vec<String> {
         spec.fields
             .iter()
@@ -219,6 +226,9 @@ impl Projection {
             }
             return Ok(false);
         }
+        let path = crate::asqueel_relations::column_path(source, spec.table, &field)?;
+        let relation = path != field;
+        let field = path;
         if !Regex::new(r"^(?:@[A-Za-z_][A-Za-z_0-9]*\.)*[A-Za-z_][A-Za-z_0-9]*$")
             .unwrap()
             .is_match(&field)
@@ -233,7 +243,7 @@ impl Projection {
                 &text(req, "operations")?,
                 &text(req, "separator").unwrap_or_else(|_| ", ".into()),
             )?
-        } else if let Some(current) = self.cells.iter().find(|c| c.field == field) {
+        } else if let Some(current) = self.cells.iter().find(|c| !relation && c.field == field) {
             current.clone()
         } else {
             let info = fieldcell(source, spec.table, &field)?;

@@ -781,6 +781,21 @@ mod tests {
             group_by: Some("state"),
         }
         .selection();
+        let source = invoice_source().unwrap();
+        let tree = crate::asqueel_relations::relation_level(
+            &source,
+            &["billing.invoice_row"],
+            &serde_json::json!({"table":"billing.invoice_row","path":"@details"}),
+        )
+        .unwrap();
+        assert_eq!(
+            tree.get_node("amount").unwrap().attrs["many_path"],
+            Value::from("details")
+        );
+        assert_eq!(
+            crate::asqueel_relations::column_path(&source, "billing.detail", "@parent_id").unwrap(),
+            "parent_id"
+        );
         let mut req = Bag::new();
         for (k, v) in [
             ("limit", "500000"),

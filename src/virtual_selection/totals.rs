@@ -60,7 +60,7 @@ impl Selection {
         if !(1..=64).contains(&trees.len()) {
             return Err("Invalid number of totals".into());
         }
-        let fields = self.projection.fields(&self.spec);
+        let fields = self.projection.numeric_fields();
         let mut formula = Formula {
             fields: &fields,
             budget: 512,
