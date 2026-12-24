@@ -234,9 +234,12 @@ impl GramlotBuilder {
         options.shift_remove("frameCode");
         let datapath = required(&options, "datapath")?;
         options.shift_remove("datapath");
-        if take_text(&mut options, "handlerType", "dialog")? != "dialog" {
-            return Err("linkedForm requires handlerType dialog".into());
-        }
+        let handler = take_text(&mut options, "handlerType", "dialog")?;
+        let (tag, pattern) = match handler.as_str() {
+            "dialog" => ("dialog", "dialog_*"),
+            "palette" => ("floatingPane", "palette_*"),
+            _ => return Err("linkedForm requires handlerType dialog or palette".into()),
+        };
         let (event, command) = match take_text(&mut options, "loadEvent", "onRowDblClick")?.as_str()
         {
             "onRowDblClick" => ("connect_ondblclick", "gramlot_form.formStoreEditRow"),
@@ -280,10 +283,10 @@ impl GramlotBuilder {
         let mount = store_options(mount)?;
         let panel = options.shift_remove("formRoot");
         let attach = options.shift_remove("attachTo");
-        if panel.is_some() && (attach.is_some() || !options.is_empty()) {
+        if panel.is_some() && (handler == "palette" || attach.is_some() || !options.is_empty()) {
             return Err("formRoot excludes dialog options".into());
         }
-        let mut dialog = object_extract(&mut options, "dialog_*");
+        let mut window_attrs = object_extract(&mut options, pattern);
         if let Some(key) = options.keys().next() {
             return Err(format!("linkedForm: unknown attribute '{key}'"));
         }
@@ -297,20 +300,20 @@ impl GramlotBuilder {
             )?
         } else {
             for key in ["beforeClose", "datapath", "open"] {
-                if dialog.contains_key(key) {
-                    return Err(format!("linkedForm owns dialog_{key}"));
+                if window_attrs.contains_key(key) {
+                    return Err(format!("linkedForm owns {handler}_{key}"));
                 }
             }
             let target = match attach {
                 Some(r) => Some(self.form_target(r)?),
                 None => parent,
             };
-            dialog.extend(attrs([
+            window_attrs.extend(attrs([
                 ("datapath", datapath.into()),
                 ("open", "^.controller.open".into()),
                 ("beforeClose", "gramlot_form.formStoreBeforeClose".into()),
             ]));
-            let window = self.call(target.as_ref(), "dialog", Value::default(), dialog)?;
+            let window = self.call(target.as_ref(), tag, Value::default(), window_attrs)?;
             self.window_frame(&window)?
         };
         self.set_attr(grid, attrs([("nodeId", grid_id), (event, command.into())]));
