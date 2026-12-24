@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gramlot-org/gramlot-examples
-          ref: bef79283bf41e64c1571716cb80f747778862652
+          ref: c9ba7f4dc86d82354681f89ccc97f827023c7af1
           path: candidate-examples
       - run: |
           set -eu
