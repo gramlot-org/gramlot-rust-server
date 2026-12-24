@@ -1,0 +1,35 @@
+name: Virtual selection validation
+on:
+  push:
+    branches: [ci/grid-070]
+permissions:
+  contents: read
+jobs:
+  invoices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: localtest
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ASQUEEL_PG_DSN: host=localhost user=postgres password=localtest dbname=postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gramlot-org/gramlot-examples
+          ref: bef79283bf41e64c1571716cb80f747778862652
+          path: candidate-examples
+      - run: |
+          set -eu
+          (while true; do df -k . | tail -1 >> "$RUNNER_TEMP/usage"; sleep 3; done) &
+          trap 'kill $!; awk "NR==1 {b=\$3} \$3>m {m=\$3} END {print \"peak growth KiB\",m-b}" "$RUNNER_TEMP/usage"' EXIT
+          cargo tree --features asqueel,tree | grep -E 'asqueel |genro-bag '
+          cargo test --features asqueel,tree --lib fieldcell_tests
+          cargo test --features asqueel,tree --lib virtual_selection -- --ignored
+          cargo test --features asqueel,tree --test grid_gallery
+          find target/debug -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
