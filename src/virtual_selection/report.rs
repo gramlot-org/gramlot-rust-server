@@ -41,6 +41,16 @@ fn column(cells: &mut Bag, field: &str, name: &str, dtype: &str, width: &str) {
     }
     cells.append_node(node);
 }
+pub(super) fn initial_structure() -> Bag {
+    let mut cells = Bag::new();
+    column(&mut cells, "dimension", "Group", "T", "70%");
+    column(&mut cells, "nrows", "Count", "L", "30%");
+    let mut structure = Bag::new();
+    structure.set_item("view_0.rows_0", cells).unwrap();
+    structure.set_item("info.columnsets", Bag::new()).unwrap();
+    structure
+}
+
 impl Report {
     pub fn new(
         fields: &[&str],

@@ -72,6 +72,8 @@ impl VirtualSelectionStore {
         let mut state = self.selection();
         let mut data = Bag::new();
         data.set_item("selection_groups", Bag::new()).unwrap();
+        data.set_item("selection_group_structure", report::initial_structure())
+            .unwrap();
         data.set_item("selection_ready", true).unwrap();
         data.set_item("selection_window", Bag::new()).unwrap();
         PageStore::new(data, &[])
@@ -101,6 +103,10 @@ impl VirtualSelectionStore {
                             data.set_item("selection_group_error", reason)?;
                         }
                     } else {
+                        data.set_item("selection_group_window", Value::default())?;
+                        data.set_item("selection_group_state", Value::default())?;
+                        data.set_item("selection_group_metadata", Value::default())?;
+                        data.set_item("selection_group_structure", report::initial_structure())?;
                         data.set_item("selection_groups", groups)?;
                     }
                 }
@@ -616,6 +622,7 @@ mod tests {
         let mut table = pkg.table("invoice_row", kw! {pkey:"id"}).unwrap();
         table.column("id", kw! {dtype:"I"}).unwrap();
         table.column("state", kw! {dtype:"T"}).unwrap();
+        table.column("issued", kw! {dtype:"D"}).unwrap();
         Table::from_source(&model.finish().unwrap(), "billing.invoice_row")
             .map_err(|e| e.to_string())
     }
@@ -625,12 +632,12 @@ mod tests {
         let dsn = std::env::var("ASQUEEL_PG_DSN").unwrap();
         let mut client = Client::connect(&dsn, NoTls).unwrap();
         asqueel::cached_fetch::install(&mut client).unwrap();
-        client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text);
-            INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END FROM generate_series(1,410429) i").unwrap();
+        client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date);
+            INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END,CASE WHEN i%3=0 THEN NULL ELSE DATE '2022-01-02' END FROM generate_series(1,410429) i").unwrap();
         let mut state = VirtualSelectionStore {
             table: invoice_table,
-            fields: &["id", "state"],
-            columns: "$id,$state",
+            fields: &["id", "state", "issued"],
+            columns: "$id,$state,$issued",
             order_by: "$id",
             limits: &[100, 500000],
             threshold: 100,
@@ -673,6 +680,26 @@ mod tests {
         state.branch(&mut data, &choose).unwrap();
         let subset = state.window(&req).unwrap();
         assert_eq!(integer(&subset, "window.total").unwrap(), 205215);
+        choose.set_item("keys", Value::List(vec![])).unwrap();
+        state.branch(&mut data, &choose).unwrap();
+        branch.set_item("tree", true).unwrap();
+        branch.set_item("plan",r#"[{"field":"state","mode":"break","caption":"State"},{"field":"issued","mode":"date","pattern":"YYYY-MM","caption":"Month"},{"field":"id","mode":"sum","caption":"Amount"}]"#).unwrap();
+        state.branch(&mut data, &branch).unwrap();
+        let mut open = Bag::new();
+        open.set_item("path", "g3_0").unwrap();
+        state.branch(&mut data, &open).unwrap();
+        assert_eq!(
+            text(&data, "selection_group_metadata.g3_0/g3_2.caption").unwrap(),
+            "2022-01"
+        );
+        choose
+            .set_item("keys", Value::List(vec!["g3_3".into()]))
+            .unwrap();
+        state.branch(&mut data, &choose).unwrap();
+        assert_eq!(
+            integer(&state.window(&req).unwrap(), "window.total").unwrap(),
+            68405
+        );
         choose.set_item("keys", Value::List(vec![])).unwrap();
         state.branch(&mut data, &choose).unwrap();
         req.set_item("start", 410229_i64).unwrap();
