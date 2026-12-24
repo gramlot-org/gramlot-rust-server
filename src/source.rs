@@ -1215,6 +1215,18 @@ impl GramlotBuilder {
         let delrow = take("delrow").unwrap_or(false.into());
         let delrow_label = take("delrow_label").filter(|value| !value.is_null());
         let gridsemaphore = take("gridsemaphore").unwrap_or(false.into());
+        let groupable = take("groupable").unwrap_or(false.into());
+        if boolean(&groupable) == Some(true) {
+            let table = take("table");
+            if !table
+                .as_ref()
+                .and_then(text)
+                .is_some_and(|name| !name.trim().is_empty())
+                || !truthy(attrs_in.get("datapath"))
+            {
+                return Err("A groupable frameGrid requires table and datapath".into());
+            }
+        }
         let mut attrs = attrs_in;
         for tag in ["framePane", "grid"] {
             if self.schema_tag(tag).is_none() {
@@ -1255,6 +1267,7 @@ impl GramlotBuilder {
             ("addrow", &addrow),
             ("duprow", &duprow),
             ("gridsemaphore", &gridsemaphore),
+            ("groupable", &groupable),
         ] {
             if boolean(value).is_none() {
                 return Err(format!("frameGrid {name} requires a boolean"));
@@ -1320,6 +1333,9 @@ impl GramlotBuilder {
                 ("class", "gramlot-grid-toolbar".into()),
             ]),
         )?;
+        if boolean(&groupable) == Some(true) {
+            self.group_panel(&frame, &bar)?;
+        }
         if !is_false(&search_on) {
             let line = self.call(
                 Some(&bar),
@@ -1502,6 +1518,87 @@ impl GramlotBuilder {
             )?;
         }
         Ok(frame)
+    }
+
+    fn group_panel(&mut self, frame: &SourceNode, bar: &SourceNode) -> Result<()> {
+        self.call(
+            Some(bar),
+            "menuline",
+            Value::default(),
+            attrs([
+                ("node_label", "groupable".into()),
+                ("icon", "panel-left".into()),
+                ("caption", "Grouped view".into()),
+                ("labelPosition", "tooltip".into()),
+                ("checked", "^._groups.open".into()),
+                (
+                    "action",
+                    "this.SET('._groups.open', !this.GET('._groups.open'))".into(),
+                ),
+            ]),
+        )?;
+        let left = self.frame_region(frame, "left")?;
+        self.set_attr(
+            &left,
+            attrs([
+                ("width", "min(590px, 48vw)".into()),
+                ("splitter", true.into()),
+                ("hidden", "^._groups.open:=!{}".into()),
+            ]),
+        );
+        let pane = self.call(
+            Some(&left),
+            "div",
+            Value::default(),
+            attrs([
+                ("datapath", "._groups".into()),
+                ("height", "100%".into()),
+                ("min_height", 0.into()),
+            ]),
+        )?;
+        self.call(
+            Some(&pane),
+            "dataBinder",
+            Value::default(),
+            attrs([
+                ("destination_path", ".rows".into()),
+                ("server_path", "selection_groups".into()),
+            ]),
+        )?;
+        let grid = self.call(
+            Some(&pane),
+            "grid",
+            Value::default(),
+            attrs([
+                ("storepath", ".rows".into()),
+                ("rowMode", "attributes".into()),
+                ("height", "100%".into()),
+                ("width", "100%".into()),
+            ]),
+        )?;
+        let structure = self.call(Some(&grid), "struct", Value::default(), Attrs::new())?;
+        self.call(
+            Some(&structure),
+            "column",
+            Value::default(),
+            attrs([
+                ("field", "dimension".into()),
+                ("name", "Group".into()),
+                ("width", "70%".into()),
+            ]),
+        )?;
+        self.call(
+            Some(&structure),
+            "column",
+            Value::default(),
+            attrs([
+                ("field", "nrows".into()),
+                ("name", "Count".into()),
+                ("dtype", "L".into()),
+                ("width", "30%".into()),
+            ]),
+        )?;
+        Ok(())
     }
 
     /// Python `_frame_grid_export_formats`: `export` is true for every format, false for none, or a
@@ -1706,4 +1803,28 @@ pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
 /// The Source as a `.tytxl` block (Python `builder.wire_source().to_tytxl()`).
 pub fn write_source(source: &Bag) -> Result<String> {
     Ok(source.to_tytxl(crate::bag::registry(), None)?.concat())
+}
+
+#[cfg(test)]
+mod grouped_frame_tests {
+    use super::*;
+    #[test]
+    fn groups_share_the_store_subscription() {
+        let mut builder = GramlotBuilder::new();
+        builder
+            .frame_grid(
+                None,
+                attrs([
+                    ("storepath", ".rows".into()),
+                    ("rowMode", "attributes".into()),
+                    ("datapath", "orders".into()),
+                    ("table", "shop.order".into()),
+                    ("groupable", true.into()),
+                ]),
+            )
+            .unwrap();
+        let data = write_source(&builder.wire_source(None).unwrap()).unwrap();
+        assert_eq!(data.matches("selection_groups").count(), 1);
+        assert!(data.contains("panel-left"));
+    }
 }
