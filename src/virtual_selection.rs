@@ -362,7 +362,7 @@ impl Selection {
         let criteria_changed = changed || seed != self.seed || sorted != self.sort;
         let records;
         let mut window_ms = 0.0;
-        let mut groups = None;
+        let mut groups: Option<Vec<Attrs>> = None;
         if self.cached {
             let cached = table.cached(&key).map_err(|e| e.to_string())?;
             if changed || sorted != self.sort {
