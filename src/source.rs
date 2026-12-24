@@ -1876,6 +1876,40 @@ fn resolve_collection_key(key: &str, node_tag: &str, attr: &Attrs) -> Result<Str
 /// accepted element is copied without its `auth` attribute (the rule belongs to the server);
 /// nested Source branches are copied the same way. A non-string `auth` attribute is an error.
 pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
+    copy_source(bag, auth, None, None)
+}
+
+fn translate_literal(value: &mut Value, qualified: bool, translations: &HashMap<String, String>) {
+    static MARKER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"::\[[a-zA-Z]+(?:-[a-zA-Z0-9]+)*(?:/[^\[\]\r\n]+)?\]$").unwrap()
+    });
+    let Value::Scalar(TytxValue::Str(raw)) = value else {
+        return;
+    };
+    if raw.starts_with(['=', '^']) || raw.trim().is_empty() {
+        return;
+    }
+    if let Some(marker) = MARKER.find(raw) {
+        let end = marker.start();
+        if let Some(translated) = translations.get(raw.as_str()) {
+            raw.clone_from(translated);
+        } else {
+            raw.truncate(end);
+        }
+    } else if qualified {
+        if let Some(translated) = translations.get(&format!("{raw}::[en]")) {
+            raw.clone_from(translated);
+        }
+    }
+}
+
+// Resolve literals while copying authorized Source. Embedded Data bags stay opaque.
+pub(crate) fn copy_source(
+    bag: &Bag,
+    auth: Auth<'_>,
+    translations: Option<&HashMap<String, String>>,
+    parent: Option<&serde_json::Value>,
+) -> Result<Bag> {
     let mut result = Bag::with_class(bag.wire_class().clone());
     for node in bag.nodes() {
         if let Some(rule) = node.attrs.get("auth") {
@@ -1891,9 +1925,33 @@ pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
             }
         }
         let mut copied = node.clone();
+        let component = translations
+            .and_then(|_| node.node_tag.as_deref())
+            .and_then(|tag| get_schema_info(GRAMLOT, tag))
+            .and_then(|info| info.meta_value("gramlot_component"));
+        if let Some(table) = translations {
+            let qualified = |key: &str| {
+                let key = if key == "aria_label" {
+                    "aria-label"
+                } else {
+                    key
+                };
+                let spec = component.map(|c| match key {
+                    "_text" | "aria-label" => &c[key],
+                    _ => &c["parameters"][key],
+                });
+                spec.is_some_and(|s| s["qualification"] == "intl_str")
+                    || parent
+                        .is_some_and(|p| p["childParameters"][key]["qualification"] == "intl_str")
+            };
+            translate_literal(&mut copied.value, qualified("_text"), table);
+            for (key, value) in copied.attrs.iter_mut() {
+                translate_literal(value, qualified(key), table);
+            }
+        }
         if let Value::Bag(branch) = &node.value {
             if branch.wire_class() == &source_class() {
-                copied.value = Value::Bag(authorized_copy(branch, auth)?);
+                copied.value = Value::Bag(copy_source(branch, auth, translations, component)?);
             }
         }
         copied.attrs.shift_remove("auth");

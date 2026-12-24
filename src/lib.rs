@@ -3,8 +3,8 @@
 pub mod asqueel_relations;
 pub mod attachments;
 pub mod bag;
-pub mod documents;
 pub mod document_store;
+pub mod documents;
 #[cfg(feature = "tree")]
 pub mod multi_frame;
 pub mod page_store;
@@ -126,6 +126,7 @@ pub struct Page {
 
 #[derive(Deserialize)]
 struct Runtime {
+    translations: Option<HashMap<String, HashMap<String, String>>>,
     html: String,
     files: HashMap<String, PathBuf>,
     #[serde(default)]
@@ -451,7 +452,18 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String
         page_id: page_id.into(),
     };
     let (page, wrappers) = &host.pages[path];
-    run_call(page, wrappers, state, request).await
+    let translations = match &host.runtime.translations {
+        Some(catalogs) if request["contentType"] == "source" => {
+            let code = match request.get("language") {
+                None => "en",
+                Some(Value::String(code)) => code.as_str(),
+                _ => return Err(StatusCode::BAD_REQUEST),
+            };
+            Some(catalogs.get(code).ok_or(StatusCode::BAD_REQUEST)?)
+        }
+        _ => None,
+    };
+    run_call(page, wrappers, state, request, translations).await
 }
 
 /// Validate the whole selection before invoking the page or any wrapper.
@@ -487,6 +499,7 @@ async fn run_call(
     wrappers: &'static [Wrapper],
     state: PageState,
     request: &Value,
+    translations: Option<&HashMap<String, String>>,
 ) -> Result<String, StatusCode> {
     let field = |key: &str| request[key].as_str().expect("checked by dispatch");
     let (id, kind, name) = (field("id"), field("contentType"), field("name"));
@@ -549,7 +562,7 @@ async fn run_call(
             format!("Unknown source {name}"),
         ));
     };
-    Ok(match recipe::source(nodes) {
+    Ok(match recipe::localized_source(nodes, translations) {
         Ok(source) => answer(id, kind, Ok(genro_bag::Value::Bag(source))),
         Err(message) => error("application_error", "SourceError", message),
     })
@@ -686,6 +699,7 @@ mod tests {
         };
         Arc::new(Host {
             runtime: Runtime {
+                translations: None,
                 html: String::new(),
                 files: HashMap::new(),
                 templates: HashMap::new(),
@@ -837,7 +851,7 @@ mod tests {
         let host = host();
         let page = &host.pages[PATH].0;
         let mut request = json!({"id":"1","name":"main","contentType":"source","params":{}});
-        let plain = run_call(page, &WRAPPERS, PageState::default(), &request)
+        let plain = run_call(page, &WRAPPERS, PageState::default(), &request, None)
             .await
             .unwrap();
         assert_eq!(
@@ -849,7 +863,7 @@ mod tests {
             )
         );
         request["params"]["wrapper"] = json!("outer,inner2");
-        let wrapped = run_call(page, &WRAPPERS, PageState::default(), &request)
+        let wrapped = run_call(page, &WRAPPERS, PageState::default(), &request, None)
             .await
             .unwrap();
         let expected = recipe::source(vec![el("div").c(el("section"))]).unwrap();
@@ -866,19 +880,19 @@ mod tests {
             json!(1),
         ] {
             request["params"]["wrapper"] = invalid;
-            let response = run_call(page, &WRAPPERS, PageState::default(), &request)
+            let response = run_call(page, &WRAPPERS, PageState::default(), &request, None)
                 .await
                 .unwrap();
             assert!(response.contains("Invalid wrapper selection"));
         }
         request["params"]["wrapper"] = json!("outer,unknown");
-        let response = run_call(page, &WRAPPERS, PageState::default(), &request)
+        let response = run_call(page, &WRAPPERS, PageState::default(), &request, None)
             .await
             .unwrap();
         assert!(response.contains("Unknown wrapper: unknown"));
         assert!(response.contains("SourceNotFound"));
         request["params"]["wrapper"] = json!("outer");
-        let response = run_call(page, &[], PageState::default(), &request)
+        let response = run_call(page, &[], PageState::default(), &request, None)
             .await
             .unwrap();
         assert!(response.contains("Unknown wrapper: outer"));
