@@ -10,6 +10,7 @@ pub(super) struct Report {
     pub counter: bool,
     pub plan: String,
     pub selected: Vec<String>,
+    pub branch_total: Option<i64>,
     levels: Vec<Vec<(String, String)>>,
     measures: Vec<(String, String, bool)>,
     having: Vec<String>,
@@ -83,6 +84,7 @@ impl Report {
             flat: vec![],
             start: 0,
             selected: vec![],
+            branch_total: None,
         };
         let mut seen = HashSet::new();
         for (i, item) in items.iter().enumerate() {

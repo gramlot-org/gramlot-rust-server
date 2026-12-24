@@ -258,6 +258,7 @@ impl Selection {
             }
             current.predicate(&keys)?;
             current.selected = keys;
+            current.branch_total = None;
             clear = true;
         } else {
             if req.get_item_static("path").is_some() {
@@ -411,13 +412,20 @@ impl Selection {
             }
             self.total = self.base_total;
             let mut filter = None;
-            if let Some(report) = self.report.as_ref().filter(|r| !r.selected.is_empty()) {
+            if let Some(report) = self.report.as_mut().filter(|r| !r.selected.is_empty()) {
                 let (clause, params) = report.predicate(&report.selected)?;
                 let opts: asqueel::Kwargs<asqueel::QueryArg> =
                     vec![("where", clause.into()), ("sqlparams", params.into())];
-                self.total = cached
-                    .count(client, opts.clone())
-                    .map_err(|e| e.to_string())?;
+                self.total = match report.branch_total {
+                    Some(total) => total,
+                    None => {
+                        let total = cached
+                            .count(client, opts.clone())
+                            .map_err(|e| e.to_string())?;
+                        report.branch_total = Some(total);
+                        total
+                    }
+                };
                 filter = Some(opts);
             }
             start = if criteria_changed {
