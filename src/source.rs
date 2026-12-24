@@ -1600,6 +1600,7 @@ impl GramlotBuilder {
             (".structure", "selection_group_structure"),
             (".rows_meta", "selection_group_metadata"),
             (".state", "selection_group_state"),
+            (".error", "selection_group_error"),
             (".window", "selection_group_window"),
         ] {
             self.call(
@@ -1612,6 +1613,19 @@ impl GramlotBuilder {
                 ]),
             )?;
         }
+        self.call(
+            Some(&pane),
+            "dataController",
+            Value::default(),
+            attrs([
+                (
+                    "script",
+                    "if(reason) gramlot.toast('Grouped view: check fields and aggregation.')"
+                        .into(),
+                ),
+                ("reason", "^.error".into()),
+            ]),
+        )?;
         let sub = self.frame_grid(
             Some(&pane),
             attrs([
