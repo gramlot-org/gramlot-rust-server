@@ -30,6 +30,7 @@ jobs:
           trap 'kill $!; awk "NR==1 {b=\$3} \$3>m {m=\$3} END {print \"peak growth KiB\",m-b}" "$RUNNER_TEMP/usage"' EXIT
           cargo tree --features asqueel,tree | grep -E 'asqueel |genro-bag '
           cargo test --features asqueel,tree --lib fieldcell_tests
+          cargo test --features asqueel,tree --lib grouped_frame_tests
           cargo test --features asqueel,tree --lib virtual_selection -- --ignored
           cargo test --features asqueel,tree --test grid_gallery
           find target/debug -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
