@@ -830,10 +830,29 @@ mod tests {
             first.attrs[&alias],
             Value::from(Scalar::Decimal(Decimal::new(6, 0)))
         );
+        let mut select = Bag::new();
+        select
+            .set_item("keys", Value::List(vec!["g1_0".into()]))
+            .unwrap();
+        state.branch(&mut data, &select).unwrap();
+        let subset = state.window(&req).unwrap();
+        assert_eq!(integer(&subset, "window.total").unwrap(), 250);
+        total.set_item("revision", state.revision).unwrap();
+        let expected = Value::List(vec![
+            500_i64.into(),
+            Scalar::Decimal(Decimal::new(750, 0)).into(),
+        ]);
+        assert_eq!(state.totals(&total).unwrap(), expected);
         col.set_item("field", "@details.label").unwrap();
         col.set_item("operations", "join").unwrap();
         col.set_item("separator", " | ").unwrap();
         state.column(&mut data, &col).unwrap();
+        let result = state.window(&req).unwrap();
+        assert_eq!(integer(&result, "window.total").unwrap(), 250);
+        total.set_item("revision", state.revision).unwrap();
+        assert_eq!(state.totals(&total).unwrap(), expected);
+        select.set_item("keys", Value::List(vec![])).unwrap();
+        state.branch(&mut data, &select).unwrap();
         let result = state.window(&req).unwrap();
         assert!(result
             .get_node("rows.r0")
@@ -870,9 +889,17 @@ mod tests {
         state.branch(&mut data, &branch).unwrap();
         assert_eq!(integer(&data, "selection_group_window.total").unwrap(), 2);
         let mut cached_col = Bag::new();
-        cached_col.set_item("placement", "after").unwrap();
+        cached_col.set_item("placement", "remove").unwrap();
         cached_col.set_item("field", "state").unwrap();
         state.column(&mut data, &cached_col).unwrap();
+        cached_col.set_item("placement", "after").unwrap();
+        state.column(&mut data, &cached_col).unwrap();
+        cached_col.set_item("field", "qty").unwrap();
+        assert!(state.column(&mut data, &cached_col).is_err());
+        assert_eq!(
+            integer(&state.window(&req).unwrap(), "window.total").unwrap(),
+            410429
+        );
         let mut choose = Bag::new();
         choose
             .set_item("keys", Value::List(vec!["g2_0".into()]))

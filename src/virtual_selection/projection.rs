@@ -44,6 +44,7 @@ struct Cell {
     name: String,
     kind: String,
     getter: String,
+    visible: bool,
 }
 #[derive(Clone, Default)]
 pub(super) struct Projection {
@@ -70,6 +71,7 @@ impl Projection {
                 .and_then(|(path, _)| fieldcell(source, spec.table, path).ok())
                 .unwrap_or_default();
             p.cells.push(Cell {
+                visible: true,
                 field: field.into(),
                 name: info["name"].as_str().unwrap_or(field).into(),
                 kind: dtype(info["dtype"].as_str().unwrap_or("T")).into(),
@@ -185,6 +187,7 @@ impl Projection {
         }
         self.extra.insert(alias.clone(), expr);
         Ok(Cell {
+            visible: true,
             field: alias.clone(),
             name,
             kind,
@@ -206,12 +209,14 @@ impl Projection {
         let target = text(req, "target").ok();
         if target
             .as_ref()
-            .is_some_and(|t| !self.cells.iter().any(|c| c.field == *t))
+            .is_some_and(|t| !self.cells.iter().any(|c| c.visible && c.field == *t))
         {
             return Err("The destination column is no longer visible.".into());
         }
         if place == "remove" {
-            self.cells.retain(|c| c.field != field);
+            if let Some(cell) = self.cells.iter_mut().find(|c| c.field == field) {
+                cell.visible = false;
+            }
             return Ok(false);
         }
         if !Regex::new(r"^(?:@[A-Za-z_][A-Za-z_0-9]*\.)*[A-Za-z_][A-Za-z_0-9]*$")
@@ -220,7 +225,7 @@ impl Projection {
         {
             return Err("Invalid field path".into());
         }
-        let cell = if req.get_item_static("operations").is_some() {
+        let mut cell = if req.get_item_static("operations").is_some() {
             self.measure(
                 spec,
                 source,
@@ -243,6 +248,7 @@ impl Projection {
                 key.clone()
             };
             Cell {
+                visible: true,
                 field: key,
                 getter,
                 kind: dtype(info["dtype"].as_str().ok_or("Invalid type")?).into(),
@@ -253,20 +259,22 @@ impl Projection {
             return Ok(false);
         }
         if let Some(pos) = self.cells.iter().position(|c| c.field == cell.field) {
-            self.cells.remove(pos);
             if place == "toggle" {
+                self.cells[pos].visible = !self.cells[pos].visible;
                 return Ok(false);
             }
+            self.cells.remove(pos);
         }
         let index = target
             .and_then(|t| self.cells.iter().position(|c| c.field == t))
             .map_or(self.cells.len(), |i| i + usize::from(place == "after"));
+        cell.visible = true;
         self.cells.insert(index, cell);
         Ok(count != self.extra.len())
     }
     pub fn structure(&self) -> Bag {
         let mut cells = Bag::new();
-        for cell in &self.cells {
+        for cell in self.cells.iter().filter(|c| c.visible) {
             let mut node = BagNode::new(cell.field.clone(), Value::default());
             for (k, v) in [
                 ("tag", "cell"),
