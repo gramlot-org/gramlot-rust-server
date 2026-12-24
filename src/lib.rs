@@ -4,6 +4,7 @@ pub mod asqueel_relations;
 pub mod attachments;
 pub mod bag;
 pub mod documents;
+pub mod document_store;
 #[cfg(feature = "tree")]
 pub mod multi_frame;
 pub mod page_store;
@@ -12,6 +13,8 @@ pub mod source;
 #[cfg(feature = "tree")]
 pub mod tree_store;
 pub mod upload;
+#[cfg(feature = "asqueel")]
+pub mod virtual_selection;
 
 pub use genro_toolbox::kw;
 

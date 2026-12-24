@@ -7,6 +7,27 @@ of the Gramlot core.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-24
+
+### Added
+
+- Share virtual selections across grids and compute related aggregates and totals with Asqueel.
+
+- Provide an opt-in XML DocumentStore for linked forms. Page endpoints select
+  the allowed folder and write policy. Saves and deletions check revisions.
+
+### Changed
+
+- Align the Rust server, its optional gramlot-tree macro and the internal
+  Gallery executable with the Gramlot 0.7 release line.
+- Serve native frame and index pages with canonical Gallery routes and
+  per-page Source wrappers. Search declared Gallery tags through the Rust
+  index tree and display bookmark and information actions on relation trees.
+- Allow the Gallery build to use the 0.7 browser runtime.
+- Refresh the embedded Pane and Source grammars from the coordinated core.
+- Compose native frameForm, linkedForm, fsStore and formStore recipes for
+  the shared browser editing session.
+
 ## [0.6.0] — 2026-12-13
 
 ### Breaking changes

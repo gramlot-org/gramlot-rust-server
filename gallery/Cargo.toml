@@ -1,18 +1,18 @@
 [package]
 name = "gramlot-rust-gallery"
 edition = "2021"
-version = "0.5.0"
+version = "0.7.0"
 publish = false
 
 [dependencies]
-gramlot-rust-server = { path = "..", features = ["tree"] }
+gramlot-rust-server = { path = "..", features = ["tree","asqueel"] }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 base64 = "0.22"
 getrandom = "0.4"
-asqueel = "0.10"
+asqueel = "0.12"
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }
 chrono = "0.4"
 rust_decimal = { version = "1", default-features = false, features = ["db-postgres"] }

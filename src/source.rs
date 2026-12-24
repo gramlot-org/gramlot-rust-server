@@ -23,6 +23,8 @@ use genro_bag::{Attrs, Bag, BagClass, BagNode, Value, WriteOptions};
 use regex::Regex;
 use serde::Deserialize;
 
+mod forms;
+
 type Result<T> = std::result::Result<T, String>;
 
 // Builder's framework call keywords, accepted by every element.
@@ -1213,6 +1215,18 @@ impl GramlotBuilder {
         let delrow = take("delrow").unwrap_or(false.into());
         let delrow_label = take("delrow_label").filter(|value| !value.is_null());
         let gridsemaphore = take("gridsemaphore").unwrap_or(false.into());
+        let groupable = take("groupable").unwrap_or(false.into());
+        if boolean(&groupable) == Some(true) {
+            let table = take("table");
+            if !table
+                .as_ref()
+                .and_then(text)
+                .is_some_and(|name| !name.trim().is_empty())
+                || !truthy(attrs_in.get("datapath"))
+            {
+                return Err("A groupable frameGrid requires table and datapath".into());
+            }
+        }
         let mut attrs = attrs_in;
         for tag in ["framePane", "grid"] {
             if self.schema_tag(tag).is_none() {
@@ -1253,6 +1267,7 @@ impl GramlotBuilder {
             ("addrow", &addrow),
             ("duprow", &duprow),
             ("gridsemaphore", &gridsemaphore),
+            ("groupable", &groupable),
         ] {
             if boolean(value).is_none() {
                 return Err(format!("frameGrid {name} requires a boolean"));
@@ -1305,6 +1320,15 @@ impl GramlotBuilder {
         let frame = self.call(parent, "framePane", Value::default(), attrs)?;
         let center = self.frame_region(&frame, "center")?;
         let grid_node_id = grid_attrs.get("nodeId").cloned();
+        let drag_tag = format!("columns_{}", uuid4_hex());
+        if boolean(&groupable) == Some(true) {
+            grid_attrs.extend(self::attrs([
+                ("draggable", true.into()),
+                ("dragTags", drag_tag.clone().into()),
+                ("onDrag", "gridFields.header".into()),
+                ("effectAllowed", "copyMove".into()),
+            ]));
+        }
         self.call(Some(&center), "grid", Value::default(), grid_attrs)?;
         let top = self.frame_region(&frame, "top")?;
         let bar = self.call(
@@ -1318,6 +1342,9 @@ impl GramlotBuilder {
                 ("class", "gramlot-grid-toolbar".into()),
             ]),
         )?;
+        if boolean(&groupable) == Some(true) {
+            self.group_panel(&frame, &bar, &drag_tag)?;
+        }
         if !is_false(&search_on) {
             let line = self.call(
                 Some(&bar),
@@ -1500,6 +1527,180 @@ impl GramlotBuilder {
             )?;
         }
         Ok(frame)
+    }
+
+    fn group_panel(&mut self, frame: &SourceNode, bar: &SourceNode, drag_tag: &str) -> Result<()> {
+        self.call(
+            Some(bar),
+            "menuline",
+            Value::default(),
+            attrs([
+                ("node_label", "groupable".into()),
+                ("icon", "panel-left".into()),
+                ("caption", "Grouped view".into()),
+                ("labelPosition", "tooltip".into()),
+                ("checked", "^._groups.open".into()),
+                (
+                    "action",
+                    "this.SET('._groups.open', !this.GET('._groups.open'))".into(),
+                ),
+            ]),
+        )?;
+        let left = self.frame_region(frame, "left")?;
+        self.set_attr(
+            &left,
+            attrs([
+                ("width", "min(590px, 48vw)".into()),
+                ("splitter", true.into()),
+                ("hidden", "^._groups.open:=!{}".into()),
+            ]),
+        );
+        let pane = self.call(
+            Some(&left),
+            "div",
+            Value::default(),
+            attrs([
+                ("datapath", "._groups".into()),
+                ("height", "100%".into()),
+                ("min_height", 0.into()),
+            ]),
+        )?;
+        let mut cells = Bag::new();
+        for (f, n, t, w) in [
+            ("dimension", "Group", "T", "70%"),
+            ("nrows", "Count", "L", "30%"),
+        ] {
+            let mut cell = BagNode::new(f.to_string(), Value::default());
+            cell.attrs = attrs([
+                ("tag", "cell".into()),
+                ("field", f.into()),
+                ("name", n.into()),
+                ("width", w.into()),
+                ("dtype", t.into()),
+            ]);
+            cells.append_node(cell);
+        }
+        let mut structure = Bag::new();
+        structure
+            .set_item("view_0.rows_0", cells)
+            .map_err(|e| e.to_string())?;
+        structure
+            .set_item("info.columnsets", Bag::new())
+            .map_err(|e| e.to_string())?;
+        for (path, value) in [(".structure", structure), (".rows", Bag::new())] {
+            self.call(
+                Some(&pane),
+                "dataSetter",
+                Value::default(),
+                attrs([("destination_path", path.into()), ("value", value.into())]),
+            )?;
+        }
+        for (path, key) in [
+            (".rows", "selection_groups"),
+            (".structure", "selection_group_structure"),
+            (".rows_meta", "selection_group_metadata"),
+            (".state", "selection_group_state"),
+            (".error", "selection_group_error"),
+            (".window", "selection_group_window"),
+        ] {
+            self.call(
+                Some(&pane),
+                "dataBinder",
+                Value::default(),
+                attrs([
+                    ("destination_path", path.into()),
+                    ("server_path", key.into()),
+                ]),
+            )?;
+        }
+        self.call(
+            Some(&pane),
+            "dataController",
+            Value::default(),
+            attrs([
+                (
+                    "script",
+                    "if(reason) gramlot.toast('Grouped view: check fields and aggregation.')"
+                        .into(),
+                ),
+                ("reason", "^.error".into()),
+            ]),
+        )?;
+        let sub = self.frame_grid(
+            Some(&pane),
+            attrs([
+                ("storepath", ".rows".into()),
+                ("structpath", ".structure".into()),
+                ("rowMode", "attributes".into()),
+                ("height", "100%".into()),
+                ("width", "100%".into()),
+            ]),
+        )?;
+        let grid = self.frame_grid_node(&sub)?;
+        self.set_attr(&grid,attrs([("selectedPkeys","^.keys".into()),("selectionMode","multi".into()),("windowInfo","^.window".into()),("viewport","^.viewport".into()),("dropTarget",true.into()),("dropTags",drag_tag.into()),("dropTypes","groupfield".into()),("dropEffect","copy".into()),("onDrop","gridFields.group".into()),("selfsubscribe_onToggleBranch","if(p_0.opened) gramlot.publish({topic:'selection_branch',server:true},{path:p_0.path})".into())]));
+        let top = self.frame_region(&sub, "top")?;
+        let menu = self.existing_child(&top, "bar");
+        for (caption, action, checked) in [
+            ("Flat", "gridFields.flat", "^.state.tree:=!{}"),
+            ("Hierarchical", "gridFields.tree", "^.state.tree"),
+            ("Count", "gridFields.counter", "^.state.counter"),
+        ] {
+            self.call(
+                Some(&menu),
+                "menuline",
+                Value::default(),
+                attrs([
+                    ("caption", caption.into()),
+                    ("action", action.into()),
+                    ("checked", checked.into()),
+                ]),
+            )?;
+        }
+        let settings = self.call(
+            Some(&menu),
+            "menuline",
+            Value::default(),
+            attrs([
+                ("caption", "Grid configurator".into()),
+                ("icon", "settings".into()),
+                ("labelPosition", "tooltip".into()),
+            ]),
+        )?;
+        let views = self.call(Some(&settings), "menu", Value::default(), Attrs::new())?;
+        for (caption, action) in [
+            ("Edit", "edit"),
+            ("Save view", "save"),
+            ("Load view", "load"),
+            ("Delete view", "delete"),
+        ] {
+            self.call(
+                Some(&views),
+                "menuline",
+                Value::default(),
+                attrs([
+                    ("command", "grid:configuratorPalette".into()),
+                    ("caption", caption.into()),
+                    (
+                        "parameters",
+                        Value::Object(attrs([("action", action.into())])),
+                    ),
+                ]),
+            )?;
+        }
+        self.call(Some(&pane),"dataController",Value::default(),attrs([("script","if(active) gramlot.publish({topic:'selection_branch',server:true},{keys:opened && keys || []})".into()),("keys","^.keys".into()),("opened","^.open".into()),("active","^.rows_meta".into()),("_delay",100.into())]))?;
+        self.call(Some(&pane),"dataController",Value::default(),attrs([("script","if(v && win) gramlot.publish({topic:'selection_branch',server:true},{start:v.start,count:v.count,revision:win.getItem('revision')})".into()),("v","^.viewport".into()),("win","=.window".into()),("_delay",35.into())]))?;
+        self.call(
+            Some(&pane),
+            "dataController",
+            Value::default(),
+            attrs([
+                ("func", "gridFields.reorder".into()),
+                ("cells", "^.structure.view_0.rows_0".into()),
+                ("state", "=.state".into()),
+                ("_delay", 80.into()),
+            ]),
+        )?;
+        Ok(())
     }
 
     /// Python `_frame_grid_export_formats`: `export` is true for every format, false for none, or a
@@ -1704,4 +1905,28 @@ pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
 /// The Source as a `.tytxl` block (Python `builder.wire_source().to_tytxl()`).
 pub fn write_source(source: &Bag) -> Result<String> {
     Ok(source.to_tytxl(crate::bag::registry(), None)?.concat())
+}
+
+#[cfg(test)]
+mod grouped_frame_tests {
+    use super::*;
+    #[test]
+    fn groups_share_the_store_subscription() {
+        let mut builder = GramlotBuilder::new();
+        builder
+            .frame_grid(
+                None,
+                attrs([
+                    ("storepath", ".rows".into()),
+                    ("rowMode", "attributes".into()),
+                    ("datapath", "orders".into()),
+                    ("table", "shop.order".into()),
+                    ("groupable", true.into()),
+                ]),
+            )
+            .unwrap();
+        let data = write_source(&builder.wire_source(None).unwrap()).unwrap();
+        assert_eq!(data.matches("selection_groups").count(), 1);
+        assert!(data.contains("panel-left"));
+    }
 }
