@@ -65,3 +65,26 @@ jobs:
         run: |
           node tree/grammar.mjs "$PWD/gramlot-core/js" "$RUNNER_TEMP/tree.json"
           cmp tree/tree.json "$RUNNER_TEMP/tree.json" || { echo "tree/tree.json is not the vocabulary of ${{ steps.core.outputs.ref }}"; exit 1; }
+
+  grouped-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: localtest
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ASQUEEL_PG_DSN: host=127.0.0.1 user=postgres password=localtest dbname=postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify grouping and branch selection against the same snapshot
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          cargo tree --features asqueel | grep -E 'gramlot-|genro-|asqueel'
+          (while true; do df --output=used -k . | tail -1 >> "$RUNNER_TEMP/space"; sleep 2; done) &
+          monitor=$!
+          trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
+          cargo test --features asqueel --lib invoice_windows_and_groups_share_cache -- --ignored

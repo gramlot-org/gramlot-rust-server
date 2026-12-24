@@ -1,3 +1,4 @@
+mod report;
 use crate::{
     kw,
     page_store::{PageStore, Publication, Subscription},
@@ -5,6 +6,7 @@ use crate::{
 use chrono::NaiveDate;
 use genro_bag::{genro_tytx::Value as Scalar, Attrs, Bag, BagNode, Value};
 use postgres::{Client, NoTls};
+use report::Report;
 use rust_decimal::Decimal;
 use std::{cmp::Ordering, time::Instant};
 /// Server-owned declaration. Nothing in this specification comes from the browser.
@@ -27,6 +29,15 @@ fn receive(data: &mut Bag, payload: &Attrs, _: &str) -> Result<Option<Publicatio
         .map_err(|e| e.to_string())?;
     Ok(None)
 }
+fn receive_branch(
+    data: &mut Bag,
+    payload: &Attrs,
+    page: &str,
+) -> Result<Option<Publication>, String> {
+    let mut branch = payload.clone();
+    branch.insert("branch".into(), true.into());
+    receive(data, &branch, page)
+}
 impl VirtualSelectionStore {
     fn selection(self) -> Selection {
         let mut random = [0u8; 16];
@@ -48,6 +59,8 @@ impl VirtualSelectionStore {
             records: vec![],
             resident: vec![],
             groups: None,
+            report: None,
+            base_total: 0,
             total: 0,
             revision: 0,
             seed: String::new(),
@@ -59,6 +72,8 @@ impl VirtualSelectionStore {
         let mut state = self.selection();
         let mut data = Bag::new();
         data.set_item("selection_groups", Bag::new()).unwrap();
+        data.set_item("selection_group_structure", report::initial_structure())
+            .unwrap();
         data.set_item("selection_ready", true).unwrap();
         data.set_item("selection_window", Bag::new()).unwrap();
         PageStore::new(data, &[])
@@ -66,6 +81,12 @@ impl VirtualSelectionStore {
                 let Some(Value::Bag(request)) = data.get_item_static("request") else {
                     return Ok(());
                 };
+                if request.get_item_static("branch").is_some() {
+                    if let Err(reason) = state.branch(data, &request) {
+                        data.set_item("selection_group_error", reason)?;
+                    }
+                    return Ok(());
+                }
                 let result = state.window(&request).unwrap_or_else(|error| {
                     let mut b = Bag::new();
                     b.set_item(
@@ -77,14 +98,30 @@ impl VirtualSelectionStore {
                     b
                 });
                 if let Some(groups) = state.groups.take() {
-                    data.set_item("selection_groups", groups)?;
+                    if let Some(report) = &state.report {
+                        if let Err(reason) = report.write(data, true) {
+                            data.set_item("selection_group_error", reason)?;
+                        }
+                    } else {
+                        data.set_item("selection_group_window", Value::default())?;
+                        data.set_item("selection_group_state", Value::default())?;
+                        data.set_item("selection_group_metadata", Value::default())?;
+                        data.set_item("selection_group_structure", report::initial_structure())?;
+                        data.set_item("selection_groups", groups)?;
+                    }
                 }
                 data.set_item("selection_window", result)
             })
-            .with_subscriptions(&[Subscription {
-                topic: "selection_request",
-                run: receive,
-            }])
+            .with_subscriptions(&[
+                Subscription {
+                    topic: "selection_request",
+                    run: receive,
+                },
+                Subscription {
+                    topic: "selection_branch",
+                    run: receive_branch,
+                },
+            ])
     }
 }
 struct Selection {
@@ -97,6 +134,8 @@ struct Selection {
     records: Vec<Attrs>,
     resident: Vec<Attrs>,
     groups: Option<Bag>,
+    report: Option<Report>,
+    base_total: i64,
     total: i64,
     revision: i64,
     seed: String,
@@ -177,6 +216,76 @@ impl Selection {
         }
         Ok(())
     }
+    fn branch(&mut self, data: &mut Bag, req: &Bag) -> Result<(), String> {
+        let Some(current) = self.report.as_mut() else {
+            return Ok(());
+        };
+        if req.get_item_static("revision").is_some()
+            && integer(req, "revision")? != current.revision
+        {
+            return Ok(());
+        }
+        let key = format!("{}:rows", self.owner);
+        let table = self.table.as_ref().ok_or("Missing selection")?;
+        let client = self.client.as_mut().ok_or("Missing connection")?;
+        let clear;
+        if req.get_item_static("plan").is_some() {
+            let flag = |name| match req.get_item_static(name) {
+                Some(Value::Scalar(Scalar::Bool(v))) => Ok(v),
+                _ => Err("Invalid group option"),
+            };
+            let mut next = Report::new(
+                self.spec.fields,
+                text(req, "plan")?,
+                flag("tree")?,
+                flag("counter")?,
+                current.revision + 1,
+            )?;
+            next.read(table, client, &key, None)?;
+            clear = !current.selected.is_empty();
+            next.write(data, true)?;
+            *current = next;
+        } else if let Some(Value::List(items)) = req.get_item_static("keys") {
+            let keys = items
+                .into_iter()
+                .map(|value| match value {
+                    Value::Scalar(Scalar::Str(s)) => Ok(s),
+                    _ => Err("Invalid key"),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if keys == current.selected {
+                return Ok(());
+            }
+            current.predicate(&keys)?;
+            current.selected = keys;
+            current.branch_total = None;
+            clear = true;
+        } else {
+            if req.get_item_static("path").is_some() {
+                current.read(table, client, &key, Some(&text(req, "path")?))?;
+            } else {
+                current.viewport(
+                    integer(req, "start")?
+                        .try_into()
+                        .map_err(|_| "Invalid start")?,
+                    integer(req, "count")?
+                        .try_into()
+                        .map_err(|_| "Invalid count")?,
+                )?;
+            }
+            return current.write(data, false);
+        }
+        if clear {
+            self.revision += 1;
+            let mut frame = Bag::new();
+            frame
+                .set_item("branch_revision", self.revision)
+                .map_err(|e| e.to_string())?;
+            data.set_item("selection_window", frame)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
     fn window(&mut self, request: &Bag) -> Result<Bag, String> {
         let limit_text = text(request, "limit")?;
         let limit = limit_text.parse::<i64>().map_err(|_| "Invalid limit")?;
@@ -240,6 +349,7 @@ impl Selection {
                     asqueel::cached_fetch::cleanup(client, &self.owner)
                         .map_err(|e| e.to_string())?;
                 }
+                self.report = None;
                 self.cached = false;
                 self.records = rows(
                     table
@@ -259,7 +369,7 @@ impl Selection {
         let criteria_changed = changed || seed != self.seed || sorted != self.sort;
         let records;
         let mut window_ms = 0.0;
-        let mut groups = None;
+        let mut groups: Option<Vec<Attrs>> = None;
         if self.cached {
             let cached = table.cached(&key).map_err(|e| e.to_string())?;
             if changed || sorted != self.sort {
@@ -281,25 +391,42 @@ impl Selection {
                     .map_err(|e| e.to_string())?;
                 self.timings[2] = elapsed(tick);
             }
-            if criteria_changed {
+            if changed || seed != self.seed {
+                self.base_total = self.total;
                 if let Some(field) = self.spec.group_by {
-                    if !self.spec.fields.contains(&field)
-                        || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        return Err("Invalid grouping field".into());
-                    }
-                    let expr = format!("${field}");
-                    let projection = format!("{expr} AS dimension, COUNT(*) AS nrows");
-                    groups = Some(rows(
-                        cached
-                            .query(
-                                client,
-                                kw! {columns:projection,group_by:expr.clone(),order_by:expr},
-                            )
-                            .map_err(|e| e.to_string())?,
-                        &["dimension", "nrows"],
-                    )?);
+                    let (plan, tree, counter, revision) = match &self.report {
+                        Some(old) => (old.plan.clone(), old.tree, old.counter, old.revision + 1),
+                        None => (
+                            serde_json::json!([{"field":field,"mode":"break","caption":field}])
+                                .to_string(),
+                            true,
+                            true,
+                            1,
+                        ),
+                    };
+                    let mut report = Report::new(self.spec.fields, plan, tree, counter, revision)?;
+                    report.read(table, client, &key, None)?;
+                    self.groups = Some(report.rows.clone());
+                    self.report = Some(report);
                 }
+            }
+            self.total = self.base_total;
+            let mut filter = None;
+            if let Some(report) = self.report.as_mut().filter(|r| !r.selected.is_empty()) {
+                let (clause, params) = report.predicate(&report.selected)?;
+                let opts: asqueel::Kwargs<asqueel::QueryArg> =
+                    vec![("where", clause.into()), ("sqlparams", params.into())];
+                self.total = match report.branch_total {
+                    Some(total) => total,
+                    None => {
+                        let total = cached
+                            .count(client, opts.clone())
+                            .map_err(|e| e.to_string())?;
+                        report.branch_total = Some(total);
+                        total
+                    }
+                };
+                filter = Some(opts);
             }
             start = if criteria_changed {
                 0
@@ -307,12 +434,37 @@ impl Selection {
                 start.min((self.total - count).max(0))
             };
             let tick = Instant::now();
-            records = rows(
-                cached
-                    .fetch(client, kw! {start:start,count:count})
-                    .map_err(|e| e.to_string())?,
-                self.spec.fields,
-            )?;
+            records = if let Some(mut opts) = filter {
+                let fields = self
+                    .spec
+                    .fields
+                    .iter()
+                    .map(|f| format!("${f}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut order = criteria
+                    .iter()
+                    .map(|(f, d)| format!("${f} {}", if *d == "a" { "ASC" } else { "DESC" }))
+                    .collect::<Vec<_>>();
+                order.push(fields.clone());
+                opts.extend([
+                    ("columns", fields.into()),
+                    ("order_by", order.join(", ").into()),
+                    ("offset", start.into()),
+                    ("limit", count.into()),
+                ]);
+                rows(
+                    cached.query(client, opts).map_err(|e| e.to_string())?,
+                    self.spec.fields,
+                )?
+            } else {
+                rows(
+                    cached
+                        .fetch(client, kw! {start:start,count:count})
+                        .map_err(|e| e.to_string())?,
+                    self.spec.fields,
+                )?
+            };
             window_ms = elapsed(tick);
         } else {
             if criteria_changed {
@@ -478,6 +630,7 @@ mod tests {
         let mut table = pkg.table("invoice_row", kw! {pkey:"id"}).unwrap();
         table.column("id", kw! {dtype:"I"}).unwrap();
         table.column("state", kw! {dtype:"T"}).unwrap();
+        table.column("issued", kw! {dtype:"D"}).unwrap();
         Table::from_source(&model.finish().unwrap(), "billing.invoice_row")
             .map_err(|e| e.to_string())
     }
@@ -487,12 +640,12 @@ mod tests {
         let dsn = std::env::var("ASQUEEL_PG_DSN").unwrap();
         let mut client = Client::connect(&dsn, NoTls).unwrap();
         asqueel::cached_fetch::install(&mut client).unwrap();
-        client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text);
-            INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END FROM generate_series(1,410429) i").unwrap();
+        client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date);
+            INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END,CASE WHEN i%3=0 THEN NULL ELSE DATE '2022-01-02' END FROM generate_series(1,410429) i").unwrap();
         let mut state = VirtualSelectionStore {
             table: invoice_table,
-            fields: &["id", "state"],
-            columns: "$id,$state",
+            fields: &["id", "state", "issued"],
+            columns: "$id,$state,$issued",
             order_by: "$id",
             limits: &[100, 500000],
             threshold: 100,
@@ -521,6 +674,42 @@ mod tests {
         client
             .batch_execute("DROP TABLE billing.invoice_row")
             .unwrap();
+        let mut branch = Bag::new();
+        let mut data = Bag::new();
+        branch.set_item("plan",r#"[{"field":"state","mode":"break","caption":"State"},{"field":"id","mode":"sum","caption":"Amount"}]"#).unwrap();
+        branch.set_item("tree", false).unwrap();
+        branch.set_item("counter", true).unwrap();
+        state.branch(&mut data, &branch).unwrap();
+        assert_eq!(integer(&data, "selection_group_window.total").unwrap(), 2);
+        let mut choose = Bag::new();
+        choose
+            .set_item("keys", Value::List(vec!["g2_0".into()]))
+            .unwrap();
+        state.branch(&mut data, &choose).unwrap();
+        let subset = state.window(&req).unwrap();
+        assert_eq!(integer(&subset, "window.total").unwrap(), 205215);
+        choose.set_item("keys", Value::List(vec![])).unwrap();
+        state.branch(&mut data, &choose).unwrap();
+        branch.set_item("tree", true).unwrap();
+        branch.set_item("plan",r#"[{"field":"state","mode":"break","caption":"State"},{"field":"issued","mode":"date","pattern":"YYYY-MM","caption":"Month"},{"field":"id","mode":"sum","caption":"Amount"}]"#).unwrap();
+        state.branch(&mut data, &branch).unwrap();
+        let mut open = Bag::new();
+        open.set_item("path", "g3_0").unwrap();
+        state.branch(&mut data, &open).unwrap();
+        assert_eq!(
+            text(&data, "selection_group_metadata.g3_0/g3_2.caption").unwrap(),
+            "2022-01"
+        );
+        choose
+            .set_item("keys", Value::List(vec!["g3_3".into()]))
+            .unwrap();
+        state.branch(&mut data, &choose).unwrap();
+        assert_eq!(
+            integer(&state.window(&req).unwrap(), "window.total").unwrap(),
+            68405
+        );
+        choose.set_item("keys", Value::List(vec![])).unwrap();
+        state.branch(&mut data, &choose).unwrap();
         req.set_item("start", 410229_i64).unwrap();
         let last = state.window(&req).unwrap();
         assert_eq!(integer(&last, "window.start").unwrap(), 410229);

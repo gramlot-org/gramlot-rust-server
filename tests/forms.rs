@@ -114,3 +114,25 @@ fn invalid_contracts_are_rejected() {
         assert!(source(vec![invalid]).is_err());
     }
 }
+
+#[test]
+fn linked_palette_keeps_the_form_store_close_guard() {
+    let form = el("linkedForm")
+        .a("frameCode", "edit")
+        .a("datapath", ".edit")
+        .a("store", "memory")
+        .a("handlerType", "palette")
+        .a("palette_title", "Edit row")
+        .a("toolbar", "");
+    let bag = source(vec![el("grid").a("nodeId", "rows").c(form)]).unwrap();
+    let palette = bag.get_node("floatingPane_0").unwrap();
+    assert_eq!(palette.attrs["title"], genro_bag::Value::from("Edit row"));
+    assert_eq!(
+        palette.attrs["open"],
+        genro_bag::Value::from("^.controller.open")
+    );
+    assert_eq!(
+        palette.attrs["beforeClose"],
+        genro_bag::Value::from("gramlot_form.formStoreBeforeClose")
+    );
+}
