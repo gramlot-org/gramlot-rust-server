@@ -10,6 +10,7 @@ readme = "README.md"
 exclude = [".github/", "tests/", "package.json", "prepare.mjs", "run-gallery", "site-collections.mjs"]
 
 [features]
+asqueel = ["dep:asqueel","dep:postgres","dep:chrono","dep:rust_decimal"]
 tree = ["dep:gramlot-tree"]
 
 [[example]]
@@ -17,6 +18,10 @@ name = "textarea_attrs"
 required-features = ["tree"]
 
 [dependencies]
+asqueel = { version = "0.12", optional = true }
+postgres = {version = "0.19", features=["with-chrono-0_4"], optional = true}
+chrono = {version="0.4",optional=true}
+rust_decimal = {version="1",default-features=false,features=["db-postgres"],optional=true}
 futures-util = { version = "0.3", features = ["sink"] }
 genro-toolbox = "0.1"
 gramlot-tree = { version = "0.7.0", path = "tree", optional = true }
