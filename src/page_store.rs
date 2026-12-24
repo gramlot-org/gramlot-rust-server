@@ -41,11 +41,13 @@ pub struct Subscription {
     pub run: fn(&mut Bag, &Attrs, &str) -> Result<Option<Publication>, String>,
 }
 
+type Subscriber =
+    Box<dyn FnMut(&mut Bag, &str, &Attrs, &str) -> Result<Option<Publication>, String> + Send>;
 type Callback = Box<dyn FnMut(&mut Bag) -> Result<(), BagError> + Send>;
 
 pub struct PageStore {
     pub(crate) chat_files: Option<crate::attachments::ChatFiles>,
-    subscriptions: &'static [Subscription],
+    subscriptions: Vec<Subscriber>,
     data: Bag,
     controllers: Vec<(&'static str, Callback)>,
     events: Arc<Mutex<Vec<Change>>>,
@@ -67,7 +69,7 @@ impl PageStore {
                 .iter()
                 .map(|c| (c.path, Box::new(c.run) as Callback))
                 .collect(),
-            subscriptions: &[],
+            subscriptions: Vec::new(),
             events,
         }
     }
@@ -87,8 +89,26 @@ impl PageStore {
         self
     }
 
+    #[cfg(feature = "asqueel")]
+    pub(crate) fn subscribe_with_state(mut self, callback: Subscriber) -> Self {
+        self.subscriptions.push(callback);
+        self
+    }
+
     pub fn with_subscriptions(mut self, subscriptions: &'static [Subscription]) -> Self {
-        self.subscriptions = subscriptions;
+        self.subscriptions = subscriptions
+            .iter()
+            .map(|sub| {
+                let f: Subscriber = Box::new(move |data, topic, payload, sender| {
+                    if topic == sub.topic {
+                        (sub.run)(data, payload, sender)
+                    } else {
+                        Ok(None)
+                    }
+                });
+                f
+            })
+            .collect();
         self
     }
 
@@ -695,8 +715,8 @@ fn publish(
     observe(store, target.into(), attachment);
     let result = (|| -> Result<_, String> {
         let mut publications = Vec::new();
-        for subscriber in store.subscriptions.iter().filter(|s| s.topic == topic) {
-            if let Some(publication) = (subscriber.run)(&mut store.data, payload, sender)? {
+        for subscriber in &mut store.subscriptions {
+            if let Some(publication) = subscriber(&mut store.data, topic, payload, sender)? {
                 publications.push(publication);
             }
         }

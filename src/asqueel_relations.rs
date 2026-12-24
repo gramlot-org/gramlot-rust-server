@@ -129,6 +129,7 @@ struct Level<'a> {
     path: &'a str,
     captions: Vec<&'a str>,
     visited: HashSet<String>,
+    many: Vec<String>,
 }
 
 impl Level<'_> {
@@ -140,6 +141,9 @@ impl Level<'_> {
         value: Value,
         mut attrs: Attrs,
     ) -> BagNode {
+        if !self.many.is_empty() {
+            attrs.insert("many_path".into(), self.many.join(".").into());
+        }
         attrs.insert("caption".into(), caption.into());
         attrs.insert(
             "fullcaption".into(),
@@ -214,6 +218,7 @@ pub fn relation_level(source: &Bag, roots: &[&str], request: &Json) -> Result<Ba
         path,
         root_caption: caption(table_node(source, root)?),
         captions: Vec::new(),
+        many: vec![],
         visited: HashSet::from([root.to_owned()]),
     };
     let mut current = root.to_owned();
@@ -224,6 +229,9 @@ pub fn relation_level(source: &Bag, roots: &[&str], request: &Json) -> Result<Ba
                 .into_iter()
                 .find(|e| e.label == step)
                 .ok_or("Unknown relation path")?;
+            if edge.mode == "M" {
+                level.many.push(step[1..].into());
+            }
             current = edge.destination;
             tables.push(current.replace('.', "_"));
             level.visited.insert(current.clone());
@@ -356,4 +364,74 @@ mod fieldcell_tests {
         );
         assert!(fieldcell(&source, "billing.invoice", "@missing.id").is_err());
     }
+}
+
+#[cfg(feature = "asqueel")]
+pub(crate) fn measure_path(
+    source: &Bag,
+    table: &str,
+    field: &str,
+) -> Result<(Vec<String>, String, String), String> {
+    let mut parts: Vec<_> = field.split('.').collect();
+    let leaf = parts.pop().ok_or("Missing field")?;
+    let mut owner = table.to_owned();
+    let mut scopes = Vec::new();
+    let mut path = Vec::new();
+    for step in parts {
+        let links = edges(source, &owner)?;
+        let mut matches = links.iter().filter(|e| e.label == step);
+        let link = matches.next().ok_or("Unknown relation")?;
+        if matches.next().is_some() {
+            return Err("Ambiguous relation".into());
+        }
+        path.push(step);
+        if link.mode == "M" {
+            scopes.push(path.join("."));
+            path.clear();
+        }
+        owner = link.destination.clone();
+    }
+    let column = members(table_node(source, &owner)?, "columns")
+        .iter()
+        .find(|c| c.label == leaf)
+        .ok_or("Unknown column")?;
+    let expression = if path.is_empty() {
+        format!("${leaf}")
+    } else {
+        path.push(leaf);
+        path.join(".")
+    };
+    scopes.reverse();
+    Ok((
+        scopes,
+        expression,
+        text(column, "dtype")
+            .ok_or("Missing field type")?
+            .to_owned(),
+    ))
+}
+
+#[cfg(feature = "asqueel")]
+pub(crate) fn column_path(source: &Bag, table: &str, path: &str) -> Result<String, String> {
+    let mut parts: Vec<_> = path.split('.').collect();
+    let last = parts.pop().ok_or("Missing field")?;
+    if !last.starts_with('@') {
+        return Ok(path.to_owned());
+    }
+    let mut owner = table.to_string();
+    for step in &parts {
+        owner = edges(source, &owner)?
+            .into_iter()
+            .find(|e| e.label == *step)
+            .ok_or("Unknown relation")?
+            .destination;
+    }
+    let links = edges(source, &owner)?;
+    let mut candidates = links.iter().filter(|e| e.mode == "O" && e.label == last);
+    let link = candidates.next().ok_or("Expected a to-one relation")?;
+    if candidates.next().is_some() {
+        return Err("Ambiguous relation".into());
+    }
+    parts.push(link.column.label.as_str());
+    Ok(parts.join("."))
 }

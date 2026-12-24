@@ -1,17 +1,21 @@
+mod projection;
 mod report;
+mod totals;
 use crate::{
     kw,
-    page_store::{PageStore, Publication, Subscription},
+    page_store::{PageStore, Publication},
 };
 use chrono::NaiveDate;
 use genro_bag::{genro_tytx::Value as Scalar, Attrs, Bag, BagNode, Value};
 use postgres::{Client, NoTls};
+use projection::Projection;
 use report::Report;
 use rust_decimal::Decimal;
 use std::{cmp::Ordering, time::Instant};
 /// Server-owned declaration. Nothing in this specification comes from the browser.
 pub struct VirtualSelectionStore {
-    pub table: fn() -> Result<asqueel::Table, String>,
+    pub source: fn() -> Result<Bag, String>,
+    pub table: &'static str,
     pub fields: &'static [&'static str],
     pub columns: &'static str,
     pub order_by: &'static str,
@@ -20,24 +24,6 @@ pub struct VirtualSelectionStore {
     pub group_by: Option<&'static str>,
 }
 
-fn receive(data: &mut Bag, payload: &Attrs, _: &str) -> Result<Option<Publication>, String> {
-    let mut request = Bag::new();
-    for (k, v) in payload {
-        request.set_item(k, v.clone()).map_err(|e| e.to_string())?;
-    }
-    data.set_item("request", request)
-        .map_err(|e| e.to_string())?;
-    Ok(None)
-}
-fn receive_branch(
-    data: &mut Bag,
-    payload: &Attrs,
-    page: &str,
-) -> Result<Option<Publication>, String> {
-    let mut branch = payload.clone();
-    branch.insert("branch".into(), true.into());
-    receive(data, &branch, page)
-}
 impl VirtualSelectionStore {
     fn selection(self) -> Selection {
         let mut random = [0u8; 16];
@@ -51,6 +37,9 @@ impl VirtualSelectionStore {
         );
         Selection {
             spec: self,
+            source: None,
+            projection: Projection::default(),
+            reprojected: false,
             owner,
             client: None,
             table: None,
@@ -76,17 +65,70 @@ impl VirtualSelectionStore {
             .unwrap();
         data.set_item("selection_ready", true).unwrap();
         data.set_item("selection_window", Bag::new()).unwrap();
-        PageStore::new(data, &[])
-            .on("request", move |data| {
-                let Some(Value::Bag(request)) = data.get_item_static("request") else {
-                    return Ok(());
-                };
-                if request.get_item_static("branch").is_some() {
-                    if let Err(reason) = state.branch(data, &request) {
-                        data.set_item("selection_group_error", reason)?;
-                    }
-                    return Ok(());
+        PageStore::new(data, &[]).subscribe_with_state(Box::new(
+            move |data, topic, payload, page| {
+                if !matches!(
+                    topic,
+                    "selection_request"
+                        | "selection_branch"
+                        | "selection_column"
+                        | "selection_totals"
+                ) {
+                    return Ok(None);
                 }
+                let mut request = Bag::new();
+                for (k, v) in payload {
+                    request.set_item(k, v.clone()).map_err(|e| e.to_string())?;
+                }
+                let reply = |name: &str, payload| {
+                    Ok(Some(Publication {
+                        topic: name.to_owned(),
+                        page_id: page.to_owned(),
+                        payload,
+                    }))
+                };
+                match topic {
+                    "selection_totals" => {
+                        let mut out = Attrs::new();
+                        out.insert(
+                            "request".into(),
+                            payload.get("request").cloned().unwrap_or_default(),
+                        );
+                        match state.totals(&request) {
+                            Ok(values) => out.insert("values".into(), values),
+                            Err(_) => out.insert(
+                                "error".into(),
+                                "Cannot compute totals on this selection.".into(),
+                            ),
+                        };
+                        return reply("selection_totals_result", out);
+                    }
+                    "selection_column" => {
+                        if let Err(reason) = state.column(data, &request) {
+                            let mut out = Attrs::new();
+                            out.insert(
+                                "field".into(),
+                                payload
+                                    .get("caption")
+                                    .or_else(|| payload.get("field"))
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            );
+                            out.insert("reason".into(), reason.into());
+                            return reply("selection_column_error", out);
+                        }
+                        return Ok(None);
+                    }
+                    "selection_branch" => {
+                        if let Err(reason) = state.branch(data, &request) {
+                            data.set_item("selection_group_error", reason)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
+                let initial = state.table.is_none();
                 let result = state.window(&request).unwrap_or_else(|error| {
                     let mut b = Bag::new();
                     b.set_item(
@@ -100,32 +142,38 @@ impl VirtualSelectionStore {
                 if let Some(groups) = state.groups.take() {
                     if let Some(report) = &state.report {
                         if let Err(reason) = report.write(data, true) {
-                            data.set_item("selection_group_error", reason)?;
+                            data.set_item("selection_group_error", reason)
+                                .map_err(|e| e.to_string())?;
                         }
                     } else {
-                        data.set_item("selection_group_window", Value::default())?;
-                        data.set_item("selection_group_state", Value::default())?;
-                        data.set_item("selection_group_metadata", Value::default())?;
-                        data.set_item("selection_group_structure", report::initial_structure())?;
-                        data.set_item("selection_groups", groups)?;
+                        data.set_item("selection_group_window", Value::default())
+                            .map_err(|e| e.to_string())?;
+                        data.set_item("selection_group_state", Value::default())
+                            .map_err(|e| e.to_string())?;
+                        data.set_item("selection_group_metadata", Value::default())
+                            .map_err(|e| e.to_string())?;
+                        data.set_item("selection_group_structure", report::initial_structure())
+                            .map_err(|e| e.to_string())?;
+                        data.set_item("selection_groups", groups)
+                            .map_err(|e| e.to_string())?;
                     }
                 }
+                if initial && state.table.is_some() {
+                    data.set_item("selection_structure", state.projection.structure())
+                        .map_err(|e| e.to_string())?;
+                }
                 data.set_item("selection_window", result)
-            })
-            .with_subscriptions(&[
-                Subscription {
-                    topic: "selection_request",
-                    run: receive,
-                },
-                Subscription {
-                    topic: "selection_branch",
-                    run: receive_branch,
-                },
-            ])
+                    .map_err(|e| e.to_string())?;
+                Ok(None)
+            },
+        ))
     }
 }
 struct Selection {
     spec: VirtualSelectionStore,
+    source: Option<Bag>,
+    projection: Projection,
+    reprojected: bool,
     owner: String,
     client: Option<Client>,
     table: Option<asqueel::Table>,
@@ -170,6 +218,12 @@ fn rows(records: Vec<postgres::Row>, fields: &[&str]) -> Result<Vec<Attrs>, Stri
                     .ok_or_else(|| format!("Missing field {name}"))?
                     .type_()
                 {
+                    postgres::types::Type::BOOL => row
+                        .try_get::<_, Option<bool>>(name)
+                        .map(|v| v.map(Value::from)),
+                    postgres::types::Type::FLOAT8 => row
+                        .try_get::<_, Option<f64>>(name)
+                        .map(|v| v.map(Value::from)),
                     postgres::types::Type::DATE => row
                         .try_get::<_, Option<NaiveDate>>(name)
                         .map(|v| v.map(|d| Scalar::Date(d).into())),
@@ -211,9 +265,78 @@ impl Selection {
             let dsn =
                 std::env::var("ASQUEEL_PG_DSN").map_err(|_| "Missing database configuration")?;
             let client = Client::connect(&dsn, NoTls).map_err(|e| e.to_string())?;
-            self.table = Some((self.spec.table)()?);
+            let source = (self.spec.source)()?;
+            self.table = Some(
+                asqueel::Table::from_source(&source, self.spec.table).map_err(|e| e.to_string())?,
+            );
+            self.projection = Projection::new(&self.spec, &source);
+            self.source = Some(source);
             self.client = Some(client);
         }
+        Ok(())
+    }
+    fn column(&mut self, data: &mut Bag, req: &Bag) -> Result<(), String> {
+        let mut next = self.projection.clone();
+        if next.change(
+            &self.spec,
+            self.source.as_ref().ok_or("Selection is not ready")?,
+            req,
+        )? {
+            let limit = self.limit.ok_or("Selection is not ready")?;
+            self.materialize(&next, limit, self.cached).map_err(|_| {
+                "The database could not compute this field for the current selection."
+            })?;
+            self.reprojected = true;
+            if let Some(report) = &mut self.report {
+                report.branch_total = None;
+            }
+            self.revision += 1;
+            let mut event = Bag::new();
+            event
+                .set_item("branch_revision", self.revision)
+                .map_err(|e| e.to_string())?;
+            data.set_item("selection_window", event)
+                .map_err(|e| e.to_string())?;
+        }
+        self.projection = next;
+        data.set_item("selection_structure", self.projection.structure())
+            .map_err(|e| e.to_string())
+    }
+    fn materialize(
+        &mut self,
+        projection: &Projection,
+        limit: i64,
+        cached: bool,
+    ) -> Result<(), String> {
+        let client = self.client.as_mut().unwrap();
+        let table = self.table.as_ref().unwrap();
+        let (columns, params) = projection.query(&self.spec);
+        let mut options: asqueel::Kwargs<asqueel::QueryArg> =
+            kw! {columns:columns,order_by:self.spec.order_by,limit:limit,sqlparams:params};
+        if cached {
+            options.push(("destinationName", format!("{}:rows", self.owner).into()));
+            self.total = table.fetch(client, options).map_err(|e| e.to_string())?;
+            self.records.clear();
+            self.resident.clear();
+        } else {
+            let fields = projection.fields(&self.spec);
+            let records = table
+                .query(options)
+                .map_err(|e| e.to_string())?
+                .fetch(&mut *client)
+                .map_err(|e| e.to_string())?;
+            let result = rows(
+                records,
+                &fields.iter().map(String::as_str).collect::<Vec<_>>(),
+            )?;
+            if self.cached {
+                asqueel::cached_fetch::cleanup(client, &self.owner).map_err(|e| e.to_string())?;
+            }
+            self.records = result;
+            self.total = self.records.len() as i64;
+            self.report = None;
+        }
+        self.cached = cached;
         Ok(())
     }
     fn branch(&mut self, data: &mut Bag, req: &Bag) -> Result<(), String> {
@@ -305,74 +428,66 @@ impl Selection {
         };
         let seed = text(request, "seed")?;
         let sorted = text(request, "sorted_by")?;
-        let mut criteria = Vec::new();
+        self.connect()?;
+        let aliases = self.projection.fields(&self.spec);
+        let fields = aliases.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut criteria: Vec<(String, &str)> = Vec::new();
         if !sorted.is_empty() {
             for part in sorted.split(',') {
                 let Some((field, direction)) = part.split_once(':') else {
                     return Err("Invalid sort column".into());
                 };
-                if !self.spec.fields.contains(&field)
+                if !fields.contains(&field)
                     || !["a", "d"].contains(&direction)
                     || criteria.iter().any(|(f, _)| *f == field)
                 {
                     return Err("Invalid sort column".into());
                 }
-                criteria.push((field, direction));
+                criteria.push((self.projection.getter(field).to_owned(), direction));
             }
         }
-        self.connect()?;
-        let client = self.client.as_mut().unwrap();
-        let table = self.table.as_ref().unwrap();
+
         let key = format!("{}:rows", self.owner);
         let changed = refresh || self.limit != Some(limit);
         if changed {
             let tick = Instant::now();
-            let selected = table
+            let selected = self
+                .table
+                .as_ref()
+                .unwrap()
                 .sql_query(kw! {})
                 .count()
                 .map_err(|e| e.to_string())?
-                .fetch(&mut *client)
+                .fetch(self.client.as_mut().unwrap())
                 .map_err(|e| e.to_string())?[0]
                 .try_get::<_, i64>(0)
                 .map_err(|e| e.to_string())?
                 .min(limit);
             self.timings = [elapsed(tick), 0.0, 0.0, 0.0];
             let tick = Instant::now();
-            if selected > self.spec.threshold {
-                self.total=table.fetch(client,kw!{columns:self.spec.columns,order_by:self.spec.order_by,limit:limit,destinationName:key.clone()}).map_err(|e|e.to_string())?;
+            self.materialize(
+                &self.projection.clone(),
+                limit,
+                selected > self.spec.threshold,
+            )?;
+            if self.cached {
                 self.timings[1] = elapsed(tick);
-                self.cached = true;
-                self.records.clear();
-                self.resident.clear();
-            } else {
-                if self.cached {
-                    asqueel::cached_fetch::cleanup(client, &self.owner)
-                        .map_err(|e| e.to_string())?;
-                }
-                self.report = None;
-                self.cached = false;
-                self.records = rows(
-                    table
-                        .query(
-                            kw! {columns:self.spec.columns,order_by:self.spec.order_by,limit:limit},
-                        )
-                        .map_err(|e| e.to_string())?
-                        .fetch(&mut *client)
-                        .map_err(|e| e.to_string())?,
-                    self.spec.fields,
-                )?;
-                self.total = self.records.len() as i64;
             }
             self.limit = Some(limit);
             self.revision += 1;
         }
-        let criteria_changed = changed || seed != self.seed || sorted != self.sort;
+        let client = self.client.as_mut().unwrap();
+        let table = self.table.as_ref().unwrap();
+        let criteria_changed = changed
+            || (!self.cached && self.reprojected)
+            || seed != self.seed
+            || sorted != self.sort;
         let records;
         let mut window_ms = 0.0;
         let mut groups: Option<Vec<Attrs>> = None;
         if self.cached {
             let cached = table.cached(&key).map_err(|e| e.to_string())?;
-            if changed || sorted != self.sort {
+            if changed || self.reprojected || sorted != self.sort {
                 let tick = Instant::now();
                 let order = criteria
                     .iter()
@@ -384,15 +499,17 @@ impl Selection {
                     .map_err(|e| e.to_string())?;
                 self.timings[3] = elapsed(tick);
             }
-            if changed || seed != self.seed {
+            if changed || self.reprojected || seed != self.seed {
                 let tick = Instant::now();
                 self.total = cached
                     .search(client, (!seed.trim().is_empty()).then_some(seed.trim()))
                     .map_err(|e| e.to_string())?;
                 self.timings[2] = elapsed(tick);
             }
-            if changed || seed != self.seed {
+            if changed || self.reprojected || seed != self.seed {
                 self.base_total = self.total;
+            }
+            if changed || seed != self.seed {
                 if let Some(field) = self.spec.group_by {
                     let (plan, tree, counter, revision) = match &self.report {
                         Some(old) => (old.plan.clone(), old.tree, old.counter, old.revision + 1),
@@ -435,9 +552,7 @@ impl Selection {
             };
             let tick = Instant::now();
             records = if let Some(mut opts) = filter {
-                let fields = self
-                    .spec
-                    .fields
+                let column_names = fields
                     .iter()
                     .map(|f| format!("${f}"))
                     .collect::<Vec<_>>()
@@ -446,23 +561,23 @@ impl Selection {
                     .iter()
                     .map(|(f, d)| format!("${f} {}", if *d == "a" { "ASC" } else { "DESC" }))
                     .collect::<Vec<_>>();
-                order.push(fields.clone());
+                order.push(column_names.clone());
                 opts.extend([
-                    ("columns", fields.into()),
+                    ("columns", column_names.into()),
                     ("order_by", order.join(", ").into()),
                     ("offset", start.into()),
                     ("limit", count.into()),
                 ]);
                 rows(
                     cached.query(client, opts).map_err(|e| e.to_string())?,
-                    self.spec.fields,
+                    &fields,
                 )?
             } else {
                 rows(
                     cached
                         .fetch(client, kw! {start:start,count:count})
                         .map_err(|e| e.to_string())?,
-                    self.spec.fields,
+                    &fields,
                 )?
             };
             window_ms = elapsed(tick);
@@ -497,7 +612,7 @@ impl Selection {
                 let tick = Instant::now();
                 self.resident.sort_by(|a, b| {
                     for (field, direction) in &criteria {
-                        let order = compare(&a[*field], &b[*field]);
+                        let order = compare(&a[field], &b[field]);
                         if order != Ordering::Equal {
                             return if *direction == "a" {
                                 order
@@ -566,6 +681,10 @@ impl Selection {
                 request.get_item_static("request_id").unwrap_or_default(),
             )
             .map_err(put)?;
+        self.reprojected = false;
+        result
+            .set_item("window.sum_columns", self.cached)
+            .map_err(put)?;
         result.set_item("rows", bag).map_err(put)?;
         for (k, v) in [
             ("start", start),
@@ -620,7 +739,7 @@ impl Drop for Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn invoice_table() -> Result<asqueel::Table, String> {
+    fn invoice_source() -> Result<genro_bag::Bag, String> {
         use asqueel::prelude::*;
         let mut model = ModelBuilder::new();
         let mut db = model.db("test", kw! {implementation:"postgres"}).unwrap();
@@ -631,8 +750,17 @@ mod tests {
         table.column("id", kw! {dtype:"I"}).unwrap();
         table.column("state", kw! {dtype:"T"}).unwrap();
         table.column("issued", kw! {dtype:"D"}).unwrap();
-        Table::from_source(&model.finish().unwrap(), "billing.invoice_row")
-            .map_err(|e| e.to_string())
+        table.column("qty", kw! {dtype:"I"}).unwrap();
+        let mut detail = pkg.table("detail", kw! {pkey:"id"}).unwrap();
+        detail.column("id", kw! {dtype:"I"}).unwrap();
+        detail
+            .column("parent_id", kw! {dtype:"I"})
+            .unwrap()
+            .relation("billing.invoice_row.id", kw! {relation_name:"details"})
+            .unwrap();
+        detail.column("amount", kw! {dtype:"N"}).unwrap();
+        detail.column("label", kw! {dtype:"T"}).unwrap();
+        model.finish().map_err(|e| e.to_string())
     }
     #[test]
     #[ignore = "requires a disposable PostgreSQL service"]
@@ -640,18 +768,34 @@ mod tests {
         let dsn = std::env::var("ASQUEEL_PG_DSN").unwrap();
         let mut client = Client::connect(&dsn, NoTls).unwrap();
         asqueel::cached_fetch::install(&mut client).unwrap();
-        client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date);
+        client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date,qty integer DEFAULT 2);CREATE TABLE billing.detail(id integer PRIMARY KEY,parent_id integer,amount numeric,label text);INSERT INTO billing.detail VALUES (1,1,2.50,'A'),(2,1,3.50,'B');CREATE INDEX ON billing.detail(parent_id);
             INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END,CASE WHEN i%3=0 THEN NULL ELSE DATE '2022-01-02' END FROM generate_series(1,410429) i").unwrap();
         let mut state = VirtualSelectionStore {
-            table: invoice_table,
+            source: invoice_source,
+            table: "billing.invoice_row",
             fields: &["id", "state", "issued"],
             columns: "$id,$state,$issued",
             order_by: "$id",
-            limits: &[100, 500000],
+            limits: &[100, 500, 500000],
             threshold: 100,
             group_by: Some("state"),
         }
         .selection();
+        let source = invoice_source().unwrap();
+        let tree = crate::asqueel_relations::relation_level(
+            &source,
+            &["billing.invoice_row"],
+            &serde_json::json!({"table":"billing.invoice_row","path":"@details"}),
+        )
+        .unwrap();
+        assert_eq!(
+            tree.get_node("amount").unwrap().attrs["many_path"],
+            Value::from("details")
+        );
+        assert_eq!(
+            crate::asqueel_relations::column_path(&source, "billing.detail", "@parent_id").unwrap(),
+            "parent_id"
+        );
         let mut req = Bag::new();
         for (k, v) in [
             ("limit", "500000"),
@@ -667,6 +811,84 @@ mod tests {
         let small = state.window(&req).unwrap();
         assert_eq!(integer(&small, "window.total").unwrap(), 100);
         assert_eq!(state.groups.take().unwrap().len(), 2);
+        req.set_item("limit", "500").unwrap();
+        state.window(&req).unwrap();
+        let mut data = Bag::new();
+        let mut col = Bag::new();
+        col.set_item("placement", "after").unwrap();
+        col.set_item("field", "qty").unwrap();
+        state.column(&mut data, &col).unwrap();
+        state.window(&req).unwrap();
+        let mut total = Bag::new();
+        total.set_item("revision", state.revision).unwrap();
+        total.set_item("plan",r#"[{"kind":"name","value":"qty"},{"kind":"binary","operator":"*","left":{"kind":"name","value":"qty"},"right":{"kind":"number","value":"1.5"}}]"#).unwrap();
+        assert_eq!(
+            state.totals(&total).unwrap(),
+            Value::List(vec![
+                1000_i64.into(),
+                Scalar::Decimal(Decimal::new(1500, 0)).into()
+            ])
+        );
+        col.set_item("field", "@details.amount").unwrap();
+        col.set_item("operations", "sum").unwrap();
+        state.column(&mut data, &col).unwrap();
+        assert!(state.totals(&total).is_err());
+        let alias = state
+            .projection
+            .fields(&state.spec)
+            .into_iter()
+            .find(|f| f.starts_with("agg_"))
+            .unwrap();
+        let result = state.window(&req).unwrap();
+        let first = result.get_node("rows.r0").unwrap();
+        assert_eq!(
+            first.attrs[&alias],
+            Value::from(Scalar::Decimal(Decimal::new(6, 0)))
+        );
+        let mut select = Bag::new();
+        select
+            .set_item("keys", Value::List(vec!["g1_0".into()]))
+            .unwrap();
+        state.branch(&mut data, &select).unwrap();
+        let subset = state.window(&req).unwrap();
+        assert_eq!(integer(&subset, "window.total").unwrap(), 250);
+        total.set_item("revision", state.revision).unwrap();
+        let expected = Value::List(vec![
+            500_i64.into(),
+            Scalar::Decimal(Decimal::new(750, 0)).into(),
+        ]);
+        assert_eq!(state.totals(&total).unwrap(), expected);
+        col.set_item("field", "@details.label").unwrap();
+        col.set_item("operations", "join").unwrap();
+        col.set_item("separator", " | ").unwrap();
+        state.column(&mut data, &col).unwrap();
+        let result = state.window(&req).unwrap();
+        assert_eq!(integer(&result, "window.total").unwrap(), 250);
+        total.set_item("revision", state.revision).unwrap();
+        assert_eq!(state.totals(&total).unwrap(), expected);
+        select.set_item("keys", Value::List(vec![])).unwrap();
+        state.branch(&mut data, &select).unwrap();
+        let result = state.window(&req).unwrap();
+        assert!(result
+            .get_node("rows.r0")
+            .unwrap()
+            .attrs
+            .values()
+            .any(|v| *v == Value::from("A | B") || *v == Value::from("B | A")));
+        col.set_item("operations", "sum").unwrap();
+        assert!(state.column(&mut data, &col).is_err());
+        drop(state);
+        let mut state = VirtualSelectionStore {
+            source: invoice_source,
+            table: "billing.invoice_row",
+            fields: &["id", "state", "issued"],
+            columns: "$id,$state,$issued",
+            order_by: "$id",
+            limits: &[500000],
+            threshold: 100,
+            group_by: Some("state"),
+        }
+        .selection();
         req.set_item("limit", "500000").unwrap();
         let first = state.window(&req).unwrap();
         assert_eq!(integer(&first, "window.total").unwrap(), 410429);
@@ -681,6 +903,18 @@ mod tests {
         branch.set_item("counter", true).unwrap();
         state.branch(&mut data, &branch).unwrap();
         assert_eq!(integer(&data, "selection_group_window.total").unwrap(), 2);
+        let mut cached_col = Bag::new();
+        cached_col.set_item("placement", "remove").unwrap();
+        cached_col.set_item("field", "state").unwrap();
+        state.column(&mut data, &cached_col).unwrap();
+        cached_col.set_item("placement", "after").unwrap();
+        state.column(&mut data, &cached_col).unwrap();
+        cached_col.set_item("field", "qty").unwrap();
+        assert!(state.column(&mut data, &cached_col).is_err());
+        assert_eq!(
+            integer(&state.window(&req).unwrap(), "window.total").unwrap(),
+            410429
+        );
         let mut choose = Bag::new();
         choose
             .set_item("keys", Value::List(vec!["g2_0".into()]))
