@@ -7,9 +7,11 @@ of the Gramlot core.
 
 ## [Unreleased]
 
-## [0.7.0] — In preparation
+## [0.7.0] — 2026-12-24
 
 ### Added
+
+- Share virtual selections across grids and compute related aggregates and totals with Asqueel.
 
 - Provide an opt-in XML DocumentStore for linked forms. Page endpoints select
   the allowed folder and write policy. Saves and deletions check revisions.
