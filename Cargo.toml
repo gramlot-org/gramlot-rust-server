@@ -1,6 +1,6 @@
 [package]
 name = "gramlot-rust-server"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "Rust server for Gramlot pages: native Rust page recipes, Data Bags and PageStore"
@@ -24,7 +24,7 @@ chrono = {version="0.4",optional=true}
 rust_decimal = {version="1",default-features=false,features=["db-postgres"],optional=true}
 futures-util = { version = "0.3", features = ["sink"] }
 genro-toolbox = "0.1"
-gramlot-tree = { version = "0.7.0", path = "tree", optional = true }
+gramlot-tree = { version = "0.7.1", path = "tree", optional = true }
 axum = { version = "0.8", features = ["ws"] }
 genro-bag = "0.2.1"
 regex = "1"

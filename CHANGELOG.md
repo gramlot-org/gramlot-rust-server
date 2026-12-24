@@ -7,6 +7,13 @@ of the Gramlot core.
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-24
+
+### Fixed
+
+- Resolve the selected language on each Gallery Source request and translate marked literals and qualified component labels from the shared catalogues.
+- Keep identifiers, bindings, data and executable expressions unchanged when the language changes.
+
 ## [0.7.0] — 2026-12-24
 
 ### Added
