@@ -27,10 +27,13 @@ const site = mode === '--site'
     ? await (await import('./site-collections.mjs')).prepareSiteCollections(js, configPath)
     : {descriptors:[], files:{}};
 
+const gallery = examples ? await import(pathToFileURL(resolve(examples, 'src/gramlot_examples/gallery/localized.js'))) : null;
 class BootstrapPage extends Page {
     static title = '__GRAMLOT_PAGE_TITLE__';
 }
 class BootstrapServer extends GramlotServer {
+    static sourceLanguage = examples ? 'en' : null;
+    static localizer = examples ? gallery.galleryLocalizer : null;
     get capabilities() { return ['upload','pageStoreReconnect']; }
     resolvePage(path) {
         const profile = profiles[path];
@@ -97,4 +100,5 @@ if (mode === '--site') {
 }
 await writeFile(join(output, 'runtime.json'), JSON.stringify({
     html, templates, files,
+    translations: examples ? JSON.parse(await readFile(join(output, 'translations.json'), 'utf8')) : null,
 }));
