@@ -357,3 +357,48 @@ mod fieldcell_tests {
         assert!(fieldcell(&source, "billing.invoice", "@missing.id").is_err());
     }
 }
+
+#[cfg(feature = "asqueel")]
+pub(crate) fn measure_path(
+    source: &Bag,
+    table: &str,
+    field: &str,
+) -> Result<(Vec<String>, String, String), String> {
+    let mut parts: Vec<_> = field.split('.').collect();
+    let leaf = parts.pop().ok_or("Missing field")?;
+    let mut owner = table.to_owned();
+    let mut scopes = Vec::new();
+    let mut path = Vec::new();
+    for step in parts {
+        let links = edges(source, &owner)?;
+        let mut matches = links.iter().filter(|e| e.label == step);
+        let link = matches.next().ok_or("Unknown relation")?;
+        if matches.next().is_some() {
+            return Err("Ambiguous relation".into());
+        }
+        path.push(step);
+        if link.mode == "M" {
+            scopes.push(path.join("."));
+            path.clear();
+        }
+        owner = link.destination.clone();
+    }
+    let column = members(table_node(source, &owner)?, "columns")
+        .iter()
+        .find(|c| c.label == leaf)
+        .ok_or("Unknown column")?;
+    let expression = if path.is_empty() {
+        format!("${leaf}")
+    } else {
+        path.push(leaf);
+        path.join(".")
+    };
+    scopes.reverse();
+    Ok((
+        scopes,
+        expression,
+        text(column, "dtype")
+            .ok_or("Missing field type")?
+            .to_owned(),
+    ))
+}

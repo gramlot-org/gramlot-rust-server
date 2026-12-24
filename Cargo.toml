@@ -10,7 +10,7 @@ readme = "README.md"
 exclude = [".github/", "tests/", "package.json", "prepare.mjs", "run-gallery", "site-collections.mjs"]
 
 [features]
-asqueel = ["dep:asqueel","dep:postgres","dep:chrono","dep:rust_decimal"]
+asqueel = ["tree","dep:asqueel","dep:postgres","dep:chrono","dep:rust_decimal"]
 tree = ["dep:gramlot-tree"]
 
 [[example]]
