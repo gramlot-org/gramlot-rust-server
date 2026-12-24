@@ -1320,6 +1320,15 @@ impl GramlotBuilder {
         let frame = self.call(parent, "framePane", Value::default(), attrs)?;
         let center = self.frame_region(&frame, "center")?;
         let grid_node_id = grid_attrs.get("nodeId").cloned();
+        let drag_tag = format!("columns_{}", uuid4_hex());
+        if boolean(&groupable) == Some(true) {
+            grid_attrs.extend(self::attrs([
+                ("draggable", true.into()),
+                ("dragTags", drag_tag.clone().into()),
+                ("onDrag", "gridFields.header".into()),
+                ("effectAllowed", "copyMove".into()),
+            ]));
+        }
         self.call(Some(&center), "grid", Value::default(), grid_attrs)?;
         let top = self.frame_region(&frame, "top")?;
         let bar = self.call(
@@ -1334,7 +1343,7 @@ impl GramlotBuilder {
             ]),
         )?;
         if boolean(&groupable) == Some(true) {
-            self.group_panel(&frame, &bar)?;
+            self.group_panel(&frame, &bar, &drag_tag)?;
         }
         if !is_false(&search_on) {
             let line = self.call(
@@ -1520,7 +1529,7 @@ impl GramlotBuilder {
         Ok(frame)
     }
 
-    fn group_panel(&mut self, frame: &SourceNode, bar: &SourceNode) -> Result<()> {
+    fn group_panel(&mut self, frame: &SourceNode, bar: &SourceNode, drag_tag: &str) -> Result<()> {
         self.call(
             Some(bar),
             "menuline",
@@ -1556,46 +1565,125 @@ impl GramlotBuilder {
                 ("min_height", 0.into()),
             ]),
         )?;
-        self.call(
+        let mut cells = Bag::new();
+        for (f, n, t, w) in [
+            ("dimension", "Group", "T", "70%"),
+            ("nrows", "Count", "L", "30%"),
+        ] {
+            let mut cell = BagNode::new(f.to_string(), Value::default());
+            cell.attrs = attrs([
+                ("tag", "cell".into()),
+                ("field", f.into()),
+                ("name", n.into()),
+                ("width", w.into()),
+                ("dtype", t.into()),
+            ]);
+            cells.append_node(cell);
+        }
+        let mut structure = Bag::new();
+        structure
+            .set_item("view_0.rows_0", cells)
+            .map_err(|e| e.to_string())?;
+        structure
+            .set_item("info.columnsets", Bag::new())
+            .map_err(|e| e.to_string())?;
+        for (path, value) in [(".structure", structure), (".rows", Bag::new())] {
+            self.call(
+                Some(&pane),
+                "dataSetter",
+                Value::default(),
+                attrs([("destination_path", path.into()), ("value", value.into())]),
+            )?;
+        }
+        for (path, key) in [
+            (".rows", "selection_groups"),
+            (".structure", "selection_group_structure"),
+            (".rows_meta", "selection_group_metadata"),
+            (".state", "selection_group_state"),
+            (".window", "selection_group_window"),
+        ] {
+            self.call(
+                Some(&pane),
+                "dataBinder",
+                Value::default(),
+                attrs([
+                    ("destination_path", path.into()),
+                    ("server_path", key.into()),
+                ]),
+            )?;
+        }
+        let sub = self.frame_grid(
             Some(&pane),
-            "dataBinder",
-            Value::default(),
-            attrs([
-                ("destination_path", ".rows".into()),
-                ("server_path", "selection_groups".into()),
-            ]),
-        )?;
-        let grid = self.call(
-            Some(&pane),
-            "grid",
-            Value::default(),
             attrs([
                 ("storepath", ".rows".into()),
+                ("structpath", ".structure".into()),
                 ("rowMode", "attributes".into()),
                 ("height", "100%".into()),
                 ("width", "100%".into()),
             ]),
         )?;
-        let structure = self.call(Some(&grid), "struct", Value::default(), Attrs::new())?;
-        self.call(
-            Some(&structure),
-            "column",
+        let grid = self.frame_grid_node(&sub)?;
+        self.set_attr(&grid,attrs([("selectedPkeys","^.keys".into()),("selectionMode","multi".into()),("windowInfo","^.window".into()),("viewport","^.viewport".into()),("dropTarget",true.into()),("dropTags",drag_tag.into()),("dropTypes","groupfield".into()),("dropEffect","copy".into()),("onDrop","gridFields.group".into()),("selfsubscribe_onToggleBranch","if(p_0.opened) gramlot.publish({topic:'selection_branch',server:true},{path:p_0.path})".into())]));
+        let top = self.frame_region(&sub, "top")?;
+        let menu = self.existing_child(&top, "bar");
+        for (caption, action, checked) in [
+            ("Flat", "gridFields.flat", "^.state.tree:=!{}"),
+            ("Hierarchical", "gridFields.tree", "^.state.tree"),
+            ("Count", "gridFields.counter", "^.state.counter"),
+        ] {
+            self.call(
+                Some(&menu),
+                "menuline",
+                Value::default(),
+                attrs([
+                    ("caption", caption.into()),
+                    ("action", action.into()),
+                    ("checked", checked.into()),
+                ]),
+            )?;
+        }
+        let settings = self.call(
+            Some(&menu),
+            "menuline",
             Value::default(),
             attrs([
-                ("field", "dimension".into()),
-                ("name", "Group".into()),
-                ("width", "70%".into()),
+                ("caption", "Grid configurator".into()),
+                ("icon", "settings".into()),
+                ("labelPosition", "tooltip".into()),
             ]),
         )?;
+        let views = self.call(Some(&settings), "menu", Value::default(), Attrs::new())?;
+        for (caption, action) in [
+            ("Edit", "edit"),
+            ("Save view", "save"),
+            ("Load view", "load"),
+            ("Delete view", "delete"),
+        ] {
+            self.call(
+                Some(&views),
+                "menuline",
+                Value::default(),
+                attrs([
+                    ("command", "grid:configuratorPalette".into()),
+                    ("caption", caption.into()),
+                    (
+                        "parameters",
+                        Value::Object(attrs([("action", action.into())])),
+                    ),
+                ]),
+            )?;
+        }
+        self.call(Some(&pane),"dataController",Value::default(),attrs([("script","if(active) gramlot.publish({topic:'selection_branch',server:true},{keys:opened && keys || []})".into()),("keys","^.keys".into()),("opened","^.open".into()),("active","^.rows_meta".into()),("_delay",100.into())]))?;
+        self.call(Some(&pane),"dataController",Value::default(),attrs([("script","if(v && win) gramlot.publish({topic:'selection_branch',server:true},{start:v.start,count:v.count,revision:win.getItem('revision')})".into()),("v","^.viewport".into()),("win","=.window".into()),("_delay",35.into())]))?;
         self.call(
-            Some(&structure),
-            "column",
+            Some(&pane),
+            "dataController",
             Value::default(),
             attrs([
-                ("field", "nrows".into()),
-                ("name", "Count".into()),
-                ("dtype", "L".into()),
-                ("width", "30%".into()),
+                ("func", "gridFields.reorder".into()),
+                ("cells", "^.structure.view_0.rows_0".into()),
+                ("state", "=.state".into()),
+                ("_delay", 80.into()),
             ]),
         )?;
         Ok(())
