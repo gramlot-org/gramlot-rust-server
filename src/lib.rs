@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod bag;
 pub mod document_store;
 pub mod documents;
+mod localization;
 #[cfg(feature = "tree")]
 pub mod multi_frame;
 pub mod page_store;
@@ -129,6 +130,8 @@ struct Runtime {
     #[serde(rename = "sourceLanguage")]
     source_language: Option<String>,
     translations: Option<HashMap<String, HashMap<String, String>>>,
+    #[serde(default)]
+    forms: localization::Forms,
     html: String,
     files: HashMap<String, PathBuf>,
     #[serde(default)]
@@ -468,10 +471,14 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String
                 Some(Value::String(code)) => code.as_str(),
                 _ => return Err(StatusCode::BAD_REQUEST),
             };
-            Some((
-                source_language,
-                catalogs.get(code).ok_or(StatusCode::BAD_REQUEST)?,
-            ))
+            Some(localization::Request {
+                table: (
+                    source_language,
+                    catalogs.get(code).ok_or(StatusCode::BAD_REQUEST)?,
+                ),
+                language: code,
+                forms: &host.runtime.forms,
+            })
         }
         _ => None,
     };
@@ -511,8 +518,9 @@ async fn run_call(
     wrappers: &'static [Wrapper],
     state: PageState,
     request: &Value,
-    translations: Option<source::Translations<'_>>,
+    localization: Option<localization::Request<'_>>,
 ) -> Result<String, StatusCode> {
+    let translations = localization.map(|request| request.table);
     let field = |key: &str| request[key].as_str().expect("checked by dispatch");
     let (id, kind, name) = (field("id"), field("contentType"), field("name"));
     let error =
@@ -538,11 +546,8 @@ async fn run_call(
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         return Ok(match result {
-            Ok(value) => match value.to_native() {
-                Ok(mut value) => {
-                    source::localize_data(&mut value, translations);
-                    answer(id, kind, Ok(value))
-                }
+            Ok(value) => match value.project(localization) {
+                Ok(value) => answer(id, kind, Ok(value)),
                 Err(message) => error("application_error", "SerializationError", message),
             },
             Err(message) => error("application_error", endpoint.error_name, message),
@@ -702,6 +707,47 @@ mod tests {
 
     static ENDPOINTS: [Endpoint; 1] = [Endpoint::new("wait", wait)];
 
+    #[tokio::test]
+    async fn localized_endpoint_keeps_code_and_arguments_out_of_the_template_lookup() {
+        fn summary(_: &PageState, params: &Value) -> Result<bag::DataValue, String> {
+            Ok(bag::DataValue::localizer("{#} file::[en]", params.clone()))
+        }
+        static METHODS: [Endpoint; 2] = [
+            Endpoint::new("summary", summary),
+            Endpoint::new("private", summary).auth("admin"),
+        ];
+        let page = Page {
+            path: PATH,
+            title: "Summary".into(),
+            main: Vec::new(),
+            data: None,
+            sources: &[],
+            endpoints: &METHODS,
+            uploads: &[],
+        };
+        let labels = HashMap::new();
+        let forms = HashMap::from([(
+            "{#} file::[en]".into(),
+            HashMap::from([("pl_few".into(), "{#} pliki".into())]),
+        )]);
+        let language = Some(localization::Request {
+            table: ("en", &labels),
+            language: "pl",
+            forms: &forms,
+        });
+        let mut req = json!({"id":"1","name":"summary","contentType":"data","params":{"count":2}});
+        let wire = run_call(&page, &[], PageState::default(), &req, language)
+            .await
+            .unwrap();
+        assert_eq!(wire, answer("1", "data", Ok("2 pliki".into())));
+        req["name"] = json!("private");
+        req["params"] = json!({});
+        let denied = run_call(&page, &[], PageState::default(), &req, language)
+            .await
+            .unwrap();
+        assert!(denied.contains("not_authenticated"));
+    }
+
     fn host() -> Arc<Host> {
         let page = Page {
             path: PATH,
@@ -716,6 +762,7 @@ mod tests {
             runtime: Runtime {
                 source_language: None,
                 translations: None,
+                forms: Default::default(),
                 html: String::new(),
                 files: HashMap::new(),
                 templates: HashMap::new(),

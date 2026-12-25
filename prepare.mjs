@@ -100,5 +100,6 @@ if (mode === '--site') {
 }
 await writeFile(join(output, 'runtime.json'), JSON.stringify({
     html, templates, files, sourceLanguage: BootstrapServer.sourceLanguage,
+    forms: examples ? JSON.parse(await readFile(join(output, 'quantity-forms.json'), 'utf8')) : {},
     translations: examples ? JSON.parse(await readFile(join(output, 'translations.json'), 'utf8')) : null,
 }));

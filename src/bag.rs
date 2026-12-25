@@ -73,6 +73,11 @@ pub enum DataValue {
     Json(Value),
     Bag(Bag),
     EncodedBag(EncodedBag),
+    /// Server-only. Use DataValue::localizer for a data endpoint result.
+    Template {
+        marked: String,
+        params: Value,
+    },
 }
 
 /// Native Bags are encoded by genro-bag, including typed attributes and class markers.
@@ -121,10 +126,52 @@ pub(crate) fn wire_json(value: &Value) -> Value {
 }
 
 impl DataValue {
+    /// Compose a marked template once, in the language of the authorized request.
+    pub fn localizer(marked: impl Into<String>, params: Value) -> Self {
+        Self::Template {
+            marked: marked.into(),
+            params,
+        }
+    }
+
+    pub(crate) fn project(
+        &self,
+        request: Option<crate::localization::Request<'_>>,
+    ) -> Result<NativeValue, String> {
+        match self {
+            Self::Template { marked, params } => {
+                let text = request
+                    .ok_or("RPC template requires a localizer")?
+                    .render(marked, params)?;
+                Ok(NativeValue::from(Value::String(text)))
+            }
+            Self::Bag(bag) => {
+                let mut nodes = Vec::with_capacity(bag.0.len());
+                for node in &bag.0 {
+                    let mut out =
+                        genro_bag::BagNode::new(node.label.clone(), node.value.project(request)?);
+                    for (key, value) in &node.attrs {
+                        let mut attr = NativeValue::from(value.clone());
+                        crate::source::localize_data(&mut attr, request.map(|r| r.table));
+                        out.attrs.insert(key.clone(), attr);
+                    }
+                    nodes.push(out);
+                }
+                Ok(NativeValue::Bag(NativeBag::from_nodes(nodes)))
+            }
+            Self::Json(_) | Self::EncodedBag(_) => {
+                let mut value = self.to_native()?;
+                crate::source::localize_data(&mut value, request.map(|r| r.table));
+                Ok(value)
+            }
+        }
+    }
+
     /// The native value of an endpoint result: a Bag goes as a Bag block of the answer, a JSON value
     /// as the `value` of the envelope.
     pub fn to_native(&self) -> Result<NativeValue, String> {
         Ok(match self {
+            Self::Template { .. } => return Err("RPC template requires request projection".into()),
             Self::EncodedBag(bag) => NativeValue::Bag(read_bag(&bag.0)?),
             Self::Bag(bag) => NativeValue::Bag(read_bag(&bag.to_tytx())?),
             Self::Json(value) => NativeValue::from(value.clone()),
@@ -214,6 +261,7 @@ impl Bag {
                     }
                     continue;
                 }
+                DataValue::Template { .. } => panic!("RPC template requires request projection"),
                 DataValue::Bag(_) => json!("::X"),
                 DataValue::Json(Value::Null) => json!("::NN"),
                 DataValue::Json(value) => wire_json(value),
