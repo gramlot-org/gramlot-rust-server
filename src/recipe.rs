@@ -371,7 +371,7 @@ pub fn source(children: Vec<El>) -> Result<genro_bag::Bag, String> {
 
 pub(crate) fn localized_source(
     children: Vec<El>,
-    translations: Option<&std::collections::HashMap<String, String>>,
+    translations: Option<crate::source::Translations<'_>>,
 ) -> Result<genro_bag::Bag, String> {
     let mut builder = GramlotBuilder::new();
     builder.main(children)?;
@@ -414,12 +414,58 @@ mod tests {
             .a("placeholder", "Search")
             .a("lbl", "Name::[en/customer]")
             .a("value", "^field")];
-        let source = localized_source(children, Some(&translations)).unwrap();
+        let source = localized_source(children, Some(("en", &translations))).unwrap();
         let attrs = &source.get_node("callbackSelect_0").unwrap().attrs;
         assert_eq!(attrs.get("id"), Some(&Value::from("Search")));
         assert_eq!(attrs.get("placeholder"), Some(&Value::from("Cerca")));
         assert_eq!(attrs.get("lbl"), Some(&Value::from("Cliente")));
         assert_eq!(attrs.get("value"), Some(&Value::from("^field")));
+    }
+
+    #[test]
+    fn source_language_context_empty_binding_and_auth() {
+        let translations = std::collections::HashMap::from([
+            ("Apri::[it]".into(), "Open".into()),
+            ("Apri::[en]".into(), "wrong source".into()),
+            ("Apri::[it/menu]".into(), "Open menu".into()),
+            ("Vuoto::[it]".into(), String::new()),
+        ]);
+        let children = vec![
+            el("button").t("Apri").a("aria_label", "Apri::[it/menu]"),
+            el("button").t("Vuoto::[it]"),
+            el("button").t("Manca::[it]"),
+            el("button").t("^.label"),
+            el("section").a("auth", "admin").c(el("button").t("Apri")),
+        ];
+        let result = localized_source(children, Some(("it", &translations))).unwrap();
+        let first = result.get_node("button_0").unwrap();
+        assert_eq!(first.value, Value::from("Open"));
+        assert_eq!(first.attrs["aria_label"], Value::from("Open menu"));
+        for (path, expected) in [
+            ("button_1", "Vuoto"),
+            ("button_2", "Manca"),
+            ("button_3", "^.label"),
+        ] {
+            assert_eq!(result.get_node(path).unwrap().value, Value::from(expected));
+        }
+        assert!(result.get_node("section_0").is_none());
+    }
+
+    #[test]
+    fn qualified_grid_parameters_keep_technical_keys() {
+        let translations = std::collections::HashMap::from([
+            ("Prezzo::[it]".into(), "Price".into()),
+            ("Unità::[it]".into(), "Unit".into()),
+        ]);
+        let children = vec![el("column")
+            .a("field", "Prezzo")
+            .a("name", "Prezzo")
+            .a("title", "Unità")];
+        let result = localized_source(children, Some(("it", &translations))).unwrap();
+        let column = &result.get_node("column_0").unwrap().attrs;
+        assert_eq!(column["field"], Value::from("Prezzo"));
+        assert_eq!(column["name"], Value::from("Price"));
+        assert_eq!(column["title"], Value::from("Unit"));
     }
 
     #[test]

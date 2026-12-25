@@ -13,7 +13,7 @@ import json
 import sys
 
 from gramlot.collection import declared_collections
-from gramlot.page.builder import GramlotBuilder
+from gramlot.page.builder import GramlotBuilder, _intl_parameters
 from gramlot.server.gramlot_server import GramlotServer
 
 
@@ -27,6 +27,8 @@ def element(info):
             "declared_names": sorted(info.get("declared_names") or ())}
     if meta is not None and "data_element" in meta:
         data["fields"] = list(info.get("call_args_validations") or {})
+    if qualified := _intl_parameters(info):
+        data["intl_parameters"] = sorted(qualified)
     return data
 
 

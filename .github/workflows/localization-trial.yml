@@ -1,0 +1,29 @@
+name: Source localization trial
+on:
+  push:
+    branches: [feat/localization-p23]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the native Source projection
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+          node --check prepare.mjs
+          (while true; do df -k --output=used . | tail -1 >> "$RUNNER_TEMP/space"; sleep 2; done) &
+          monitor=$!
+          trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
+          cargo tree --features tree | grep -E 'gramlot-|genro-'
+          cargo test --features tree --lib
+          find target/debug/deps -name 'gramlot_rust_server-*' -type f -executable -exec sha256sum {} +

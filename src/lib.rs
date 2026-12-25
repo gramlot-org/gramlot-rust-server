@@ -126,6 +126,8 @@ pub struct Page {
 
 #[derive(Deserialize)]
 struct Runtime {
+    #[serde(rename = "sourceLanguage")]
+    source_language: Option<String>,
     translations: Option<HashMap<String, HashMap<String, String>>>,
     html: String,
     files: HashMap<String, PathBuf>,
@@ -454,12 +456,20 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String
     let (page, wrappers) = &host.pages[path];
     let translations = match &host.runtime.translations {
         Some(catalogs) if request["contentType"] == "source" => {
+            let source_language = host
+                .runtime
+                .source_language
+                .as_deref()
+                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
             let code = match request.get("language") {
-                None => "en",
+                None => source_language,
                 Some(Value::String(code)) => code.as_str(),
                 _ => return Err(StatusCode::BAD_REQUEST),
             };
-            Some(catalogs.get(code).ok_or(StatusCode::BAD_REQUEST)?)
+            Some((
+                source_language,
+                catalogs.get(code).ok_or(StatusCode::BAD_REQUEST)?,
+            ))
         }
         _ => None,
     };
@@ -499,7 +509,7 @@ async fn run_call(
     wrappers: &'static [Wrapper],
     state: PageState,
     request: &Value,
-    translations: Option<&HashMap<String, String>>,
+    translations: Option<source::Translations<'_>>,
 ) -> Result<String, StatusCode> {
     let field = |key: &str| request[key].as_str().expect("checked by dispatch");
     let (id, kind, name) = (field("id"), field("contentType"), field("name"));
@@ -699,6 +709,7 @@ mod tests {
         };
         Arc::new(Host {
             runtime: Runtime {
+                source_language: None,
                 translations: None,
                 html: String::new(),
                 files: HashMap::new(),

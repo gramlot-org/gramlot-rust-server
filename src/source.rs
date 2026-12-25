@@ -321,6 +321,7 @@ struct ElementInfo {
     /// The child tags that this element declares at most once (Python `_is_singleton`).
     singletons: Vec<String>,
     declared_names: Vec<String>,
+    intl_parameters: Option<Vec<String>>,
     /// The fields of a data element, in order (Python the keys of `call_args_validations`).
     fields: Option<Vec<String>>,
 }
@@ -1879,7 +1880,9 @@ pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
     copy_source(bag, auth, None, None)
 }
 
-fn translate_literal(value: &mut Value, qualified: bool, translations: &HashMap<String, String>) {
+pub(crate) type Translations<'a> = (&'a str, &'a HashMap<String, String>);
+
+fn translate_literal(value: &mut Value, qualified: bool, (source, translations): Translations<'_>) {
     static MARKER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"::\[[a-zA-Z]+(?:-[a-zA-Z0-9]+)*(?:/[^\[\]\r\n]+)?\]$").unwrap()
     });
@@ -1891,13 +1894,16 @@ fn translate_literal(value: &mut Value, qualified: bool, translations: &HashMap<
     }
     if let Some(marker) = MARKER.find(raw) {
         let end = marker.start();
-        if let Some(translated) = translations.get(raw.as_str()) {
+        if let Some(translated) = translations.get(raw.as_str()).filter(|s| !s.is_empty()) {
             raw.clone_from(translated);
         } else {
             raw.truncate(end);
         }
     } else if qualified {
-        if let Some(translated) = translations.get(&format!("{raw}::[en]")) {
+        if let Some(translated) = translations
+            .get(&format!("{raw}::[{source}]"))
+            .filter(|s| !s.is_empty())
+        {
             raw.clone_from(translated);
         }
     }
@@ -1907,7 +1913,7 @@ fn translate_literal(value: &mut Value, qualified: bool, translations: &HashMap<
 pub(crate) fn copy_source(
     bag: &Bag,
     auth: Auth<'_>,
-    translations: Option<&HashMap<String, String>>,
+    translations: Option<Translations<'_>>,
     parent: Option<&serde_json::Value>,
 ) -> Result<Bag> {
     let mut result = Bag::with_class(bag.wire_class().clone());
@@ -1925,10 +1931,10 @@ pub(crate) fn copy_source(
             }
         }
         let mut copied = node.clone();
-        let component = translations
+        let info = translations
             .and_then(|_| node.node_tag.as_deref())
-            .and_then(|tag| get_schema_info(GRAMLOT, tag))
-            .and_then(|info| info.meta_value("gramlot_component"));
+            .and_then(|tag| get_schema_info(GRAMLOT, tag));
+        let component = info.and_then(|info| info.meta_value("gramlot_component"));
         if let Some(table) = translations {
             let qualified = |key: &str| {
                 let key = if key == "aria_label" {
@@ -1940,7 +1946,9 @@ pub(crate) fn copy_source(
                     "_text" | "aria-label" => &c[key],
                     _ => &c["parameters"][key],
                 });
-                spec.is_some_and(|s| s["qualification"] == "intl_str")
+                info.and_then(|element| element.intl_parameters.as_ref())
+                    .is_some_and(|names| names.iter().any(|name| name == key))
+                    || spec.is_some_and(|s| s["qualification"] == "intl_str")
                     || parent
                         .is_some_and(|p| p["childParameters"][key]["qualification"] == "intl_str")
             };
