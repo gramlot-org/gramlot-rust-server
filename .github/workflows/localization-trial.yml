@@ -25,5 +25,7 @@ jobs:
           monitor=$!
           trap 'kill "$monitor"; awk "NR==1 {base=\$1} \$1>max {max=\$1} END{print \"peak KiB\",max,\"growth KiB\",max-base}" "$RUNNER_TEMP/space"' EXIT
           cargo tree --features tree | grep -E 'gramlot-|genro-'
-          cargo test --features tree --lib
-          find target/debug/deps -name 'gramlot_rust_server-*' -type f -executable -exec sha256sum {} +
+          cargo test --features tree --lib --message-format=json | tee "$RUNNER_TEMP/test.json"
+          binary=$(jq -Rr 'fromjson? | select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' "$RUNNER_TEMP/test.json")
+          test -x "$binary"
+          sha256sum "$binary"
