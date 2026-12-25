@@ -455,7 +455,9 @@ async fn run(host: &Host, headers: &HeaderMap, request: &Value) -> Result<String
     };
     let (page, wrappers) = &host.pages[path];
     let translations = match &host.runtime.translations {
-        Some(catalogs) if request["contentType"] == "source" => {
+        Some(catalogs)
+            if request["contentType"] == "source" || request["contentType"] == "data" =>
+        {
             let source_language = host
                 .runtime
                 .source_language
@@ -537,7 +539,10 @@ async fn run_call(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         return Ok(match result {
             Ok(value) => match value.to_native() {
-                Ok(value) => answer(id, kind, Ok(value)),
+                Ok(mut value) => {
+                    source::localize_data(&mut value, translations);
+                    answer(id, kind, Ok(value))
+                }
                 Err(message) => error("application_error", "SerializationError", message),
             },
             Err(message) => error("application_error", endpoint.error_name, message),

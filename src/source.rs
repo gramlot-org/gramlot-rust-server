@@ -1912,7 +1912,37 @@ fn translate_literal(value: &mut Value, qualified: bool, table: Option<Translati
     }
 }
 
-// Resolve literals while copying authorized Source. Embedded Data bags stay opaque.
+// Data has no implicit qualification. Project static values without resolving or renaming nodes.
+pub(crate) fn localize_data(value: &mut Value, table: Option<Translations<'_>>) {
+    match value {
+        Value::Scalar(_) => translate_literal(value, false, table),
+        Value::Resolver(_) => {}
+        Value::List(items) => {
+            for item in items {
+                localize_data(item, table);
+            }
+        }
+        Value::Object(items) => {
+            for item in items.values_mut() {
+                localize_data(item, table);
+            }
+        }
+        Value::Bag(bag) => {
+            let mut projected = Bag::with_class(bag.wire_class().clone());
+            for node in bag.nodes() {
+                let mut copy = node.clone();
+                localize_data(&mut copy.value, table);
+                for attr in copy.attrs.values_mut() {
+                    localize_data(attr, table);
+                }
+                projected.append_node(copy);
+            }
+            *bag = projected;
+        }
+    }
+}
+
+// Resolve literals while copying authorized Source.
 pub(crate) fn copy_source(
     bag: &Bag,
     auth: Auth<'_>,
@@ -1955,11 +1985,17 @@ pub(crate) fn copy_source(
         };
         translate_literal(&mut copied.value, qualified("_text"), translations);
         for (key, value) in copied.attrs.iter_mut() {
-            translate_literal(value, qualified(key), translations);
+            if matches!(value, Value::Bag(_)) {
+                localize_data(value, translations);
+            } else {
+                translate_literal(value, qualified(key), translations);
+            }
         }
         if let Value::Bag(branch) = &node.value {
             if branch.wire_class() == &source_class() {
                 copied.value = Value::Bag(copy_source(branch, auth, translations, component)?);
+            } else {
+                localize_data(&mut copied.value, translations);
             }
         }
         copied.attrs.shift_remove("auth");

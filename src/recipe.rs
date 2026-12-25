@@ -453,15 +453,51 @@ mod tests {
 
     #[test]
     fn source_without_a_service_removes_only_literal_markers() {
-        let children = vec![
-            el("button")
-                .t("Apri::[it]")
-                .a("aria_label", "^.label::[it]"),
-        ];
+        let children = vec![el("button")
+            .t("Apri::[it]")
+            .a("aria_label", "^.label::[it]")];
         let result = localized_source(children, None).unwrap();
         let button = result.get_node("button_0").unwrap();
         assert_eq!(button.value, Value::from("Apri"));
         assert_eq!(button.attrs["aria_label"], Value::from("^.label::[it]"));
+    }
+
+    #[test]
+    fn marked_data_preserves_keys_and_plain_values() {
+        let translations = std::collections::HashMap::from([
+            ("Overview::[en]".into(), "概览".into()),
+            ("Save::[en/menu]".into(), "保存".into()),
+        ]);
+        let data = crate::bag::Bag::from([crate::bag::BagNode::new(
+            "e01",
+            serde_json::json!("Overview::[en]"),
+        )
+        .attr("key", "frame_0|/page")
+        .attr("trail", serde_json::json!(["Save::[en/menu]", "Overview"]))]);
+        let result = localized_source(
+            vec![el("dataSetter")
+                .a("destination_path", ".searchIndex")
+                .a("value", data)],
+            Some(("en", &translations)),
+        )
+        .unwrap();
+        let Value::Bag(index) = &result.nodes()[0].attrs["value"] else {
+            panic!()
+        };
+        let row = index.get_node("e01").unwrap();
+        assert_eq!(row.value, Value::from("概览"));
+        assert_eq!(row.attrs["key"], Value::from("frame_0|/page"));
+        assert_eq!(
+            row.attrs["trail"],
+            Value::from(serde_json::json!(["保存", "Overview"]))
+        );
+        let mut rpc =
+            Value::from(serde_json::json!({"e01":["Overview::[en]","Overview","^.id","X::[en]"]}));
+        crate::source::localize_data(&mut rpc, Some(("en", &translations)));
+        assert_eq!(
+            rpc,
+            Value::from(serde_json::json!({"e01":["概览","Overview","^.id","X"]}))
+        );
     }
 
     #[test]
