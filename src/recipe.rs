@@ -452,6 +452,19 @@ mod tests {
     }
 
     #[test]
+    fn source_without_a_service_removes_only_literal_markers() {
+        let children = vec![
+            el("button")
+                .t("Apri::[it]")
+                .a("aria_label", "^.label::[it]"),
+        ];
+        let result = localized_source(children, None).unwrap();
+        let button = result.get_node("button_0").unwrap();
+        assert_eq!(button.value, Value::from("Apri"));
+        assert_eq!(button.attrs["aria_label"], Value::from("^.label::[it]"));
+    }
+
+    #[test]
     fn qualified_grid_parameters_keep_technical_keys() {
         let translations = std::collections::HashMap::from([
             ("Prezzo::[it]".into(), "Price".into()),

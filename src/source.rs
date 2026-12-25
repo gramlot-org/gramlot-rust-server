@@ -1882,7 +1882,7 @@ pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
 
 pub(crate) type Translations<'a> = (&'a str, &'a HashMap<String, String>);
 
-fn translate_literal(value: &mut Value, qualified: bool, (source, translations): Translations<'_>) {
+fn translate_literal(value: &mut Value, qualified: bool, table: Option<Translations<'_>>) {
     static MARKER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"::\[[a-zA-Z]+(?:-[a-zA-Z0-9]+)*(?:/[^\[\]\r\n]+)?\]$").unwrap()
     });
@@ -1894,12 +1894,15 @@ fn translate_literal(value: &mut Value, qualified: bool, (source, translations):
     }
     if let Some(marker) = MARKER.find(raw) {
         let end = marker.start();
-        if let Some(translated) = translations.get(raw.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(translated) = table
+            .and_then(|(_, rows)| rows.get(raw.as_str()))
+            .filter(|s| !s.is_empty())
+        {
             raw.clone_from(translated);
         } else {
             raw.truncate(end);
         }
-    } else if qualified {
+    } else if let Some((source, translations)) = table.filter(|_| qualified) {
         if let Some(translated) = translations
             .get(&format!("{raw}::[{source}]"))
             .filter(|s| !s.is_empty())
@@ -1935,27 +1938,24 @@ pub(crate) fn copy_source(
             .and_then(|_| node.node_tag.as_deref())
             .and_then(|tag| get_schema_info(GRAMLOT, tag));
         let component = info.and_then(|info| info.meta_value("gramlot_component"));
-        if let Some(table) = translations {
-            let qualified = |key: &str| {
-                let key = if key == "aria_label" {
-                    "aria-label"
-                } else {
-                    key
-                };
-                let spec = component.map(|c| match key {
-                    "_text" | "aria-label" => &c[key],
-                    _ => &c["parameters"][key],
-                });
-                info.and_then(|element| element.intl_parameters.as_ref())
-                    .is_some_and(|names| names.iter().any(|name| name == key))
-                    || spec.is_some_and(|s| s["qualification"] == "intl_str")
-                    || parent
-                        .is_some_and(|p| p["childParameters"][key]["qualification"] == "intl_str")
+        let qualified = |key: &str| {
+            let key = if key == "aria_label" {
+                "aria-label"
+            } else {
+                key
             };
-            translate_literal(&mut copied.value, qualified("_text"), table);
-            for (key, value) in copied.attrs.iter_mut() {
-                translate_literal(value, qualified(key), table);
-            }
+            let spec = component.map(|c| match key {
+                "_text" | "aria-label" => &c[key],
+                _ => &c["parameters"][key],
+            });
+            info.and_then(|element| element.intl_parameters.as_ref())
+                .is_some_and(|names| names.iter().any(|name| name == key))
+                || spec.is_some_and(|s| s["qualification"] == "intl_str")
+                || parent.is_some_and(|p| p["childParameters"][key]["qualification"] == "intl_str")
+        };
+        translate_literal(&mut copied.value, qualified("_text"), translations);
+        for (key, value) in copied.attrs.iter_mut() {
+            translate_literal(value, qualified(key), translations);
         }
         if let Value::Bag(branch) = &node.value {
             if branch.wire_class() == &source_class() {
