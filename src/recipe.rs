@@ -366,9 +366,21 @@ impl GramlotBuilder {
 /// The Source of `children` as the anonymous host sends it: `GramlotBuilder::main`, then
 /// `wire_source` with an `auth` evaluator that refuses every rule (no user is authenticated).
 pub fn source(children: Vec<El>) -> Result<genro_bag::Bag, String> {
+    localized_source(children, None)
+}
+
+pub(crate) fn localized_source(
+    children: Vec<El>,
+    translations: Option<&std::collections::HashMap<String, String>>,
+) -> Result<genro_bag::Bag, String> {
     let mut builder = GramlotBuilder::new();
     builder.main(children)?;
-    builder.wire_source(Some(&|_rule: &str| Some("not_authenticated")))
+    crate::source::copy_source(
+        &builder.source,
+        &|_rule: &str| Some("not_authenticated"),
+        translations,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -388,6 +400,26 @@ mod tests {
         let bag = source(page).unwrap();
         let group = bag.get_node("canvasSvg_0.svg_0.g_0").unwrap();
         assert_eq!(group.node_tag.as_deref(), Some("g"));
+    }
+
+    #[test]
+    fn translation_only_changes_qualified_source_literals() {
+        let translations = std::collections::HashMap::from([
+            ("Search::[en]".into(), "Cerca".into()),
+            ("^field::[en]".into(), "wrong".into()),
+            ("Name::[en/customer]".into(), "Cliente".into()),
+        ]);
+        let children = vec![el("callbackSelect")
+            .a("id", "Search")
+            .a("placeholder", "Search")
+            .a("lbl", "Name::[en/customer]")
+            .a("value", "^field")];
+        let source = localized_source(children, Some(&translations)).unwrap();
+        let attrs = &source.get_node("callbackSelect_0").unwrap().attrs;
+        assert_eq!(attrs.get("id"), Some(&Value::from("Search")));
+        assert_eq!(attrs.get("placeholder"), Some(&Value::from("Cerca")));
+        assert_eq!(attrs.get("lbl"), Some(&Value::from("Cliente")));
+        assert_eq!(attrs.get("value"), Some(&Value::from("^field")));
     }
 
     #[test]
