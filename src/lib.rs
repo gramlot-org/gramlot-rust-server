@@ -719,7 +719,7 @@ mod tests {
         let page = Page {
             path: PATH,
             title: "Summary".into(),
-            main: Vec::new(),
+            main: Vec::new,
             data: None,
             sources: &[],
             endpoints: &METHODS,
