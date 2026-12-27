@@ -32,7 +32,7 @@ class BootstrapPage extends Page {
     static title = '__GRAMLOT_PAGE_TITLE__';
 }
 class BootstrapServer extends GramlotServer {
-    static sourceLanguage = examples ? 'en' : null;
+    static sourceLanguage = examples ? gallery.sourceLanguage : null;
     static localizer = examples ? gallery.galleryLocalizer : null;
     get capabilities() { return ['upload','pageStoreReconnect']; }
     resolvePage(path) {
@@ -99,6 +99,7 @@ if (mode === '--site') {
     await writeFile(join(output, 'site-grammars.json'), JSON.stringify(site.descriptors.map(item => item.grammar)));
 }
 await writeFile(join(output, 'runtime.json'), JSON.stringify({
-    html, templates, files,
+    html, templates, files, sourceLanguage: BootstrapServer.sourceLanguage,
+    forms: examples ? JSON.parse(await readFile(join(output, 'quantity-forms.json'), 'utf8')) : {},
     translations: examples ? JSON.parse(await readFile(join(output, 'translations.json'), 'utf8')) : null,
 }));

@@ -23,6 +23,7 @@ use genro_bag::{Attrs, Bag, BagClass, BagNode, Value, WriteOptions};
 use regex::Regex;
 use serde::Deserialize;
 
+mod editor_options;
 mod forms;
 
 type Result<T> = std::result::Result<T, String>;
@@ -321,6 +322,7 @@ struct ElementInfo {
     /// The child tags that this element declares at most once (Python `_is_singleton`).
     singletons: Vec<String>,
     declared_names: Vec<String>,
+    intl_parameters: Option<Vec<String>>,
     /// The fields of a data element, in order (Python the keys of `call_args_validations`).
     fields: Option<Vec<String>>,
 }
@@ -1879,7 +1881,9 @@ pub fn authorized_copy(bag: &Bag, auth: Auth<'_>) -> Result<Bag> {
     copy_source(bag, auth, None, None)
 }
 
-fn translate_literal(value: &mut Value, qualified: bool, translations: &HashMap<String, String>) {
+pub(crate) type Translations<'a> = (&'a str, &'a HashMap<String, String>);
+
+fn translate_literal(value: &mut Value, qualified: bool, table: Option<Translations<'_>>) {
     static MARKER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"::\[[a-zA-Z]+(?:-[a-zA-Z0-9]+)*(?:/[^\[\]\r\n]+)?\]$").unwrap()
     });
@@ -1891,23 +1895,59 @@ fn translate_literal(value: &mut Value, qualified: bool, translations: &HashMap<
     }
     if let Some(marker) = MARKER.find(raw) {
         let end = marker.start();
-        if let Some(translated) = translations.get(raw.as_str()) {
+        if let Some(translated) = table
+            .and_then(|(_, rows)| rows.get(raw.as_str()))
+            .filter(|s| !s.is_empty())
+        {
             raw.clone_from(translated);
         } else {
             raw.truncate(end);
         }
-    } else if qualified {
-        if let Some(translated) = translations.get(&format!("{raw}::[en]")) {
+    } else if let Some((source, translations)) = table.filter(|_| qualified) {
+        if let Some(translated) = translations
+            .get(&format!("{raw}::[{source}]"))
+            .filter(|s| !s.is_empty())
+        {
             raw.clone_from(translated);
         }
     }
 }
 
-// Resolve literals while copying authorized Source. Embedded Data bags stay opaque.
+// Data has no implicit qualification. Project static values without resolving or renaming nodes.
+pub(crate) fn localize_data(value: &mut Value, table: Option<Translations<'_>>) {
+    match value {
+        Value::Scalar(_) => translate_literal(value, false, table),
+        Value::Resolver(_) => {}
+        Value::List(items) => {
+            for item in items {
+                localize_data(item, table);
+            }
+        }
+        Value::Object(items) => {
+            for item in items.values_mut() {
+                localize_data(item, table);
+            }
+        }
+        Value::Bag(bag) => {
+            let mut projected = Bag::with_class(bag.wire_class().clone());
+            for node in bag.nodes() {
+                let mut copy = node.clone();
+                localize_data(&mut copy.value, table);
+                for attr in copy.attrs.values_mut() {
+                    localize_data(attr, table);
+                }
+                projected.append_node(copy);
+            }
+            *bag = projected;
+        }
+    }
+}
+
+// Resolve literals while copying authorized Source.
 pub(crate) fn copy_source(
     bag: &Bag,
     auth: Auth<'_>,
-    translations: Option<&HashMap<String, String>>,
+    translations: Option<Translations<'_>>,
     parent: Option<&serde_json::Value>,
 ) -> Result<Bag> {
     let mut result = Bag::with_class(bag.wire_class().clone());
@@ -1925,33 +1965,38 @@ pub(crate) fn copy_source(
             }
         }
         let mut copied = node.clone();
-        let component = translations
+        let info = translations
             .and_then(|_| node.node_tag.as_deref())
-            .and_then(|tag| get_schema_info(GRAMLOT, tag))
-            .and_then(|info| info.meta_value("gramlot_component"));
-        if let Some(table) = translations {
-            let qualified = |key: &str| {
-                let key = if key == "aria_label" {
-                    "aria-label"
-                } else {
-                    key
-                };
-                let spec = component.map(|c| match key {
-                    "_text" | "aria-label" => &c[key],
-                    _ => &c["parameters"][key],
-                });
-                spec.is_some_and(|s| s["qualification"] == "intl_str")
-                    || parent
-                        .is_some_and(|p| p["childParameters"][key]["qualification"] == "intl_str")
+            .and_then(|tag| get_schema_info(GRAMLOT, tag));
+        let component = info.and_then(|info| info.meta_value("gramlot_component"));
+        let qualified = |key: &str| {
+            let key = if key == "aria_label" {
+                "aria-label"
+            } else {
+                key
             };
-            translate_literal(&mut copied.value, qualified("_text"), table);
-            for (key, value) in copied.attrs.iter_mut() {
-                translate_literal(value, qualified(key), table);
+            let spec = component.map(|c| match key {
+                "_text" | "aria-label" => &c[key],
+                _ => &c["parameters"][key],
+            });
+            info.and_then(|element| element.intl_parameters.as_ref())
+                .is_some_and(|names| names.iter().any(|name| name == key))
+                || spec.is_some_and(|s| s["qualification"] == "intl_str")
+                || parent.is_some_and(|p| p["childParameters"][key]["qualification"] == "intl_str")
+        };
+        translate_literal(&mut copied.value, qualified("_text"), translations);
+        for (key, value) in copied.attrs.iter_mut() {
+            if matches!(value, Value::Bag(_)) {
+                localize_data(value, translations);
+            } else {
+                translate_literal(value, qualified(key), translations);
             }
         }
         if let Value::Bag(branch) = &node.value {
             if branch.wire_class() == &source_class() {
                 copied.value = Value::Bag(copy_source(branch, auth, translations, component)?);
+            } else {
+                localize_data(&mut copied.value, translations);
             }
         }
         copied.attrs.shift_remove("auth");

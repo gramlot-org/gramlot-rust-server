@@ -168,6 +168,14 @@ impl AttrValue {
     }
 }
 
+// A Bag node already holds a native value. Encoding it as a JSON field
+// here would turn dates, times and exact decimals into string literals.
+impl From<Value> for AttrValue {
+    fn from(value: Value) -> Self {
+        Self(value)
+    }
+}
+
 impl From<serde_json::Value> for AttrValue {
     fn from(value: serde_json::Value) -> Self {
         Self(Value::from(value))
@@ -351,6 +359,7 @@ impl GramlotBuilder {
                 }
                 return Ok(());
             }
+            "codeMirrorWithOptions" => self.code_mirror_with_options(parent, attrs)?,
             "htmlEditor" => self.html_editor(parent, attrs)?,
             "markdownEditor" => self.markdown_editor(parent, attrs)?,
             _ => self.call(parent, &tag, text.unwrap_or_default(), attrs)?,
@@ -371,7 +380,7 @@ pub fn source(children: Vec<El>) -> Result<genro_bag::Bag, String> {
 
 pub(crate) fn localized_source(
     children: Vec<El>,
-    translations: Option<&std::collections::HashMap<String, String>>,
+    translations: Option<crate::source::Translations<'_>>,
 ) -> Result<genro_bag::Bag, String> {
     let mut builder = GramlotBuilder::new();
     builder.main(children)?;
@@ -414,12 +423,173 @@ mod tests {
             .a("placeholder", "Search")
             .a("lbl", "Name::[en/customer]")
             .a("value", "^field")];
-        let source = localized_source(children, Some(&translations)).unwrap();
+        let source = localized_source(children, Some(("en", &translations))).unwrap();
         let attrs = &source.get_node("callbackSelect_0").unwrap().attrs;
         assert_eq!(attrs.get("id"), Some(&Value::from("Search")));
         assert_eq!(attrs.get("placeholder"), Some(&Value::from("Cerca")));
         assert_eq!(attrs.get("lbl"), Some(&Value::from("Cliente")));
         assert_eq!(attrs.get("value"), Some(&Value::from("^field")));
+    }
+
+    #[test]
+    fn source_language_context_empty_binding_and_auth() {
+        let translations = std::collections::HashMap::from([
+            ("Apri::[it]".into(), "Open".into()),
+            ("Apri::[en]".into(), "wrong source".into()),
+            ("Apri::[it/menu]".into(), "Open menu".into()),
+            ("Vuoto::[it]".into(), String::new()),
+        ]);
+        let children = vec![
+            el("button").t("Apri").a("aria_label", "Apri::[it/menu]"),
+            el("button").t("Vuoto::[it]"),
+            el("button").t("Manca::[it]"),
+            el("button").t("^.label"),
+            el("section").a("auth", "admin").c(el("button").t("Apri")),
+        ];
+        let result = localized_source(children, Some(("it", &translations))).unwrap();
+        let first = result.get_node("button_0").unwrap();
+        assert_eq!(first.value, Value::from("Open"));
+        assert_eq!(first.attrs["aria_label"], Value::from("Open menu"));
+        for (path, expected) in [
+            ("button_1", "Vuoto"),
+            ("button_2", "Manca"),
+            ("button_3", "^.label"),
+        ] {
+            assert_eq!(result.get_node(path).unwrap().value, Value::from(expected));
+        }
+        assert!(result.get_node("section_0").is_none());
+    }
+
+    #[test]
+    fn source_without_a_service_removes_only_literal_markers() {
+        let children = vec![el("button")
+            .t("Apri::[it]")
+            .a("aria_label", "^.label::[it]")];
+        let result = localized_source(children, None).unwrap();
+        let button = result.get_node("button_0").unwrap();
+        assert_eq!(button.value, Value::from("Apri"));
+        assert_eq!(button.attrs["aria_label"], Value::from("^.label::[it]"));
+    }
+
+    #[test]
+    fn editor_options_are_scoped_and_composed_before_projection() {
+        let instances = [".left", ".right"].map(|path| {
+            el("codeMirrorWithOptions")
+                .a("datapath", path)
+                .a("value", "^.source")
+                .a("language", "python")
+                .a("theme", "^.theme")
+        });
+        let result = source(Vec::from(instances)).unwrap();
+        assert_eq!(result.nodes().len(), 2);
+        for (index, path) in [".left", ".right"].iter().enumerate() {
+            let node = &result.nodes()[index];
+            assert_eq!(node.node_tag.as_deref(), Some("borderContainer"));
+            assert_eq!(node.attrs["datapath"], Value::from(*path));
+            let Value::Bag(children) = &node.value else {
+                panic!()
+            };
+            let center = children
+                .nodes()
+                .iter()
+                .find(|n| n.attrs.get("region") == Some(&Value::from("center")))
+                .unwrap();
+            let Value::Bag(content) = &center.value else {
+                panic!()
+            };
+            let editor = content
+                .nodes()
+                .iter()
+                .find(|n| n.node_tag.as_deref() == Some("codeMirror"))
+                .unwrap();
+            assert_eq!(editor.attrs["theme"], Value::from("^.theme"));
+            assert_eq!(editor.attrs["language"], Value::from("^.settings.language"));
+            assert_eq!(editor.attrs["value"], Value::from("^.source"));
+            assert!(content
+                .nodes()
+                .iter()
+                .any(|n| n.node_tag.as_deref() == Some("dialog")));
+        }
+        assert!(source(vec![el("codeMirrorWithOptions").a("value", "^.source")]).is_err());
+    }
+
+    #[test]
+    fn typed_data_setters_keep_native_values_through_localization() {
+        let data = crate::bag::read_bag(
+            r#"{"rows":[[[],"date",null,"2026-10-16::D",{}],[[],"time",null,"09:30:00.000::H",{}],[[],"exact",null,"9007199254740993.25::N",{}]]}::JS::X"#,
+        )
+        .unwrap();
+        let translations = std::collections::HashMap::new();
+        let setters = data
+            .nodes()
+            .iter()
+            .map(|node| {
+                el("dataSetter")
+                    .a("destination_path", node.label.as_str())
+                    .a("value", node.value.clone())
+            })
+            .collect();
+        let result = localized_source(setters, Some(("en", &translations))).unwrap();
+        assert_eq!(result.nodes().len(), 3);
+        for (input, output) in data.nodes().iter().zip(result.nodes().iter()) {
+            assert!(!matches!(&input.value, Value::Scalar(TytxValue::Str(_))));
+            assert_eq!(output.attrs["value"], input.value);
+        }
+    }
+
+    #[test]
+    fn marked_data_preserves_keys_and_plain_values() {
+        let translations = std::collections::HashMap::from([
+            ("Overview::[en]".into(), "概览".into()),
+            ("Save::[en/menu]".into(), "保存".into()),
+        ]);
+        let data = crate::bag::Bag::from([crate::bag::BagNode::new(
+            "e01",
+            serde_json::json!("Overview::[en]"),
+        )
+        .attr("key", "frame_0|/page")
+        .attr("trail", serde_json::json!(["Save::[en/menu]", "Overview"]))]);
+        let result = localized_source(
+            vec![el("dataSetter")
+                .a("destination_path", ".searchIndex")
+                .a("value", data)],
+            Some(("en", &translations)),
+        )
+        .unwrap();
+        let Value::Bag(index) = &result.nodes()[0].attrs["value"] else {
+            panic!()
+        };
+        let row = index.get_node("e01").unwrap();
+        assert_eq!(row.value, Value::from("概览"));
+        assert_eq!(row.attrs["key"], Value::from("frame_0|/page"));
+        assert_eq!(
+            row.attrs["trail"],
+            Value::from(serde_json::json!(["保存", "Overview"]))
+        );
+        let mut rpc =
+            Value::from(serde_json::json!({"e01":["Overview::[en]","Overview","^.id","X::[en]"]}));
+        crate::source::localize_data(&mut rpc, Some(("en", &translations)));
+        assert_eq!(
+            rpc,
+            Value::from(serde_json::json!({"e01":["概览","Overview","^.id","X"]}))
+        );
+    }
+
+    #[test]
+    fn qualified_grid_parameters_keep_technical_keys() {
+        let translations = std::collections::HashMap::from([
+            ("Prezzo::[it]".into(), "Price".into()),
+            ("Unità::[it]".into(), "Unit".into()),
+        ]);
+        let children = vec![el("column")
+            .a("field", "Prezzo")
+            .a("name", "Prezzo")
+            .a("title", "Unità")];
+        let result = localized_source(children, Some(("it", &translations))).unwrap();
+        let column = &result.get_node("column_0").unwrap().attrs;
+        assert_eq!(column["field"], Value::from("Prezzo"));
+        assert_eq!(column["name"], Value::from("Price"));
+        assert_eq!(column["title"], Value::from("Unit"));
     }
 
     #[test]
