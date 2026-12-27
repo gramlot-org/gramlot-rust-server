@@ -359,6 +359,7 @@ impl GramlotBuilder {
                 }
                 return Ok(());
             }
+            "codeMirrorWithOptions" => self.code_mirror_with_options(parent, attrs)?,
             "htmlEditor" => self.html_editor(parent, attrs)?,
             "markdownEditor" => self.markdown_editor(parent, attrs)?,
             _ => self.call(parent, &tag, text.unwrap_or_default(), attrs)?,
@@ -468,6 +469,48 @@ mod tests {
         let button = result.get_node("button_0").unwrap();
         assert_eq!(button.value, Value::from("Apri"));
         assert_eq!(button.attrs["aria_label"], Value::from("^.label::[it]"));
+    }
+
+    #[test]
+    fn editor_options_are_scoped_and_composed_before_projection() {
+        let instances = [".left", ".right"].map(|path| {
+            el("codeMirrorWithOptions")
+                .a("datapath", path)
+                .a("value", "^.source")
+                .a("language", "python")
+                .a("theme", "^.theme")
+        });
+        let result = source(Vec::from(instances)).unwrap();
+        assert_eq!(result.nodes().len(), 2);
+        for (index, path) in [".left", ".right"].iter().enumerate() {
+            let node = &result.nodes()[index];
+            assert_eq!(node.node_tag.as_deref(), Some("borderContainer"));
+            assert_eq!(node.attrs["datapath"], Value::from(*path));
+            let Value::Bag(children) = &node.value else {
+                panic!()
+            };
+            let center = children
+                .nodes()
+                .iter()
+                .find(|n| n.attrs.get("region") == Some(&Value::from("center")))
+                .unwrap();
+            let Value::Bag(content) = &center.value else {
+                panic!()
+            };
+            let editor = content
+                .nodes()
+                .iter()
+                .find(|n| n.node_tag.as_deref() == Some("codeMirror"))
+                .unwrap();
+            assert_eq!(editor.attrs["theme"], Value::from("^.theme"));
+            assert_eq!(editor.attrs["language"], Value::from("^.settings.language"));
+            assert_eq!(editor.attrs["value"], Value::from("^.source"));
+            assert!(content
+                .nodes()
+                .iter()
+                .any(|n| n.node_tag.as_deref() == Some("dialog")));
+        }
+        assert!(source(vec![el("codeMirrorWithOptions").a("value", "^.source")]).is_err());
     }
 
     #[test]

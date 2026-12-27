@@ -23,6 +23,7 @@ use genro_bag::{Attrs, Bag, BagClass, BagNode, Value, WriteOptions};
 use regex::Regex;
 use serde::Deserialize;
 
+mod editor_options;
 mod forms;
 
 type Result<T> = std::result::Result<T, String>;
