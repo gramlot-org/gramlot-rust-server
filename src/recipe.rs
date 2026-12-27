@@ -168,6 +168,14 @@ impl AttrValue {
     }
 }
 
+// A Bag node already holds a native value. Encoding it as a JSON field
+// here would turn dates, times and exact decimals into string literals.
+impl From<Value> for AttrValue {
+    fn from(value: Value) -> Self {
+        Self(value)
+    }
+}
+
 impl From<serde_json::Value> for AttrValue {
     fn from(value: serde_json::Value) -> Self {
         Self(Value::from(value))
@@ -460,6 +468,30 @@ mod tests {
         let button = result.get_node("button_0").unwrap();
         assert_eq!(button.value, Value::from("Apri"));
         assert_eq!(button.attrs["aria_label"], Value::from("^.label::[it]"));
+    }
+
+    #[test]
+    fn typed_data_setters_keep_native_values_through_localization() {
+        let data = crate::bag::read_bag(
+            r#"{"rows":[[[],"date",null,"2026-10-16::D",{}],[[],"time",null,"09:30:00.000::H",{}],[[],"exact",null,"9007199254740993.25::N",{}]]}::JS::X"#,
+        )
+        .unwrap();
+        let translations = std::collections::HashMap::new();
+        let setters = data
+            .nodes()
+            .iter()
+            .map(|node| {
+                el("dataSetter")
+                    .a("destination_path", node.label.as_str())
+                    .a("value", node.value.clone())
+            })
+            .collect();
+        let result = localized_source(setters, Some(("en", &translations))).unwrap();
+        assert_eq!(result.nodes().len(), 3);
+        for (input, output) in data.nodes().iter().zip(result.nodes().iter()) {
+            assert!(!matches!(&input.value, Value::Scalar(TytxValue::Str(_))));
+            assert_eq!(output.attrs["value"], input.value);
+        }
     }
 
     #[test]
