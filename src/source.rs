@@ -1236,6 +1236,8 @@ impl GramlotBuilder {
             }
         }
         let is_false = |value: &Value| boolean(value) == Some(false);
+        let picker = Self::frame_grid_picker(&mut attrs)?;
+        let picker_disabled = attrs.get("disabled").cloned();
         let mut chart_options = object_extract(&mut attrs, "chart_*");
         let (mut attrs, routed) = self.frame_grid_route(attrs)?;
         let mut given = vec!["storepath", "rowMode"];
@@ -1306,6 +1308,18 @@ impl GramlotBuilder {
             grid_attrs.insert("selectedId".into(), "^.selectedId".into());
         }
         grid_attrs.extend(routed);
+        if picker.is_some() {
+            if grid_attrs.contains_key("onDrop") {
+                return Err("picker requires the grid drop target".into());
+            }
+            grid_attrs.extend(self::attrs([
+                ("dropTarget", true.into()),
+                ("dropTypes", "picker".into()),
+                ("dropTags", format!("picker_{}", uuid4_hex()).into()),
+                ("dropEffect", "copy".into()),
+                ("onDrop", "gridPicker.drop".into()),
+            ]));
+        }
         if text(&delrow) == Some("row") {
             grid_attrs.insert("delrow".into(), "row".into());
             if let Some(label) = &delrow_label {
@@ -1364,6 +1378,17 @@ impl GramlotBuilder {
                 Value::default(),
                 self::attrs([("searchOn", search_on), ("searchHelp", search_help)]),
             )?;
+        }
+        if let Some(parameters) = picker {
+            let mut line = self::attrs([
+                ("command", "grid:picker".into()),
+                ("node_label", "picker".into()),
+                ("parameters", Value::Object(parameters)),
+            ]);
+            if let Some(disabled) = picker_disabled {
+                line.insert("disabled".into(), disabled);
+            }
+            self.call(Some(&bar), "menuline", Value::default(), line)?;
         }
         if boolean(&addrow) == Some(true) {
             let mut line = self::attrs([
@@ -1705,6 +1730,45 @@ impl GramlotBuilder {
         Ok(())
     }
 
+    fn frame_grid_picker(attrs: &mut Attrs) -> Result<Option<Attrs>> {
+        let mut options = object_extract(attrs, "picker_*");
+        let Some(target) = attrs.shift_remove("picker").filter(|v| !v.is_null()) else {
+            return if options.is_empty() {
+                Ok(None)
+            } else {
+                Err("picker options require picker".into())
+            };
+        };
+        let present = |v: &Value| text(v).is_some_and(|s| !s.trim().is_empty());
+        if !present(&target)
+            || !["storepath", "identifier", "columns"]
+                .iter()
+                .all(|k| options.get(*k).is_some_and(present))
+        {
+            return Err("picker requires a target, storepath, identifier and columns".into());
+        }
+        if options.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "storepath"
+                    | "identifier"
+                    | "columns"
+                    | "searchOn"
+                    | "filter"
+                    | "defaults"
+                    | "mapping"
+                    | "nodup"
+            )
+        }) {
+            return Err("Unknown picker option".into());
+        }
+        if options.get("nodup").is_some_and(|v| boolean(v).is_none()) {
+            return Err("picker_nodup requires a boolean".into());
+        }
+        options.insert("target".into(), target);
+        Ok(Some(options))
+    }
+
     /// Python `_frame_grid_export_formats`: `export` is true for every format, false for none, or a
     /// comma-separated list such as "csv,json".
     fn frame_grid_export_formats(export: &Value) -> Result<Vec<String>> {
@@ -2031,5 +2095,60 @@ mod grouped_frame_tests {
         let data = write_source(&builder.wire_source(None).unwrap()).unwrap();
         assert_eq!(data.matches("selection_groups").count(), 1);
         assert!(data.contains("panel-left"));
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    fn invoice() -> Attrs {
+        attrs([
+            ("storepath", ".rows".into()),
+            ("rowMode", "values".into()),
+            ("picker", "product_id".into()),
+            ("picker_storepath", ".products".into()),
+            ("picker_identifier", "id".into()),
+            ("picker_columns", "id,description".into()),
+            (
+                "picker_filter",
+                Value::Object(attrs([("value", "^active$".into())])),
+            ),
+        ])
+    }
+
+    #[test]
+    fn picker_routes_structured_parameters_and_drop() {
+        let mut builder = GramlotBuilder::new();
+        builder.frame_grid(None, invoice()).unwrap();
+        let data = write_source(&builder.wire_source(None).unwrap()).unwrap();
+        for marker in [
+            "grid:picker",
+            "gridPicker.drop",
+            "product_id",
+            ".products",
+            "^active$",
+        ] {
+            assert!(data.contains(marker), "{marker}");
+        }
+        assert!(!data.contains("picker_filter"));
+    }
+
+    #[test]
+    fn picker_rejects_incomplete_options_and_conflicting_drop() {
+        for key in [
+            "picker",
+            "picker_columns",
+            "picker_identifier",
+            "picker_storepath",
+        ] {
+            let mut args = invoice();
+            args.shift_remove(key);
+            assert!(GramlotBuilder::new().frame_grid(None, args).is_err());
+        }
+        for key in ["picker_nodup", "picker_unknown", "grid_onDrop"] {
+            let mut args = invoice();
+            args.insert(key.into(), "invalid".into());
+            assert!(GramlotBuilder::new().frame_grid(None, args).is_err());
+        }
     }
 }
