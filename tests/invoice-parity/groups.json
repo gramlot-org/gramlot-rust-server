@@ -1,0 +1,24 @@
+[
+  {
+    "field": "state",
+    "mode": "break",
+    "caption": "State"
+  },
+  {
+    "field": "issued",
+    "mode": "date",
+    "pattern": "YYYY-MM",
+    "caption": "Month",
+    "noBreak": true,
+    "empty": "Missing"
+  },
+  {
+    "field": "id",
+    "mode": "sum",
+    "caption": "Amount",
+    "minimum": "1",
+    "maximum": "130000",
+    "nonzero": true,
+    "totalize": true
+  }
+]

@@ -54,6 +54,7 @@ impl VirtualSelectionStore {
             revision: 0,
             seed: String::new(),
             sort: String::new(),
+            total_order: String::new(),
             timings: [0.0; 4],
         }
     }
@@ -94,8 +95,11 @@ impl VirtualSelectionStore {
                             "request".into(),
                             payload.get("request").cloned().unwrap_or_default(),
                         );
-                        match state.totals(&request) {
-                            Ok(values) => out.insert("values".into(), values),
+                        match state.selection_totals(&request) {
+                            Ok(values) => {
+                                out.extend(values);
+                                None
+                            }
                             Err(_) => out.insert(
                                 "error".into(),
                                 "Cannot compute totals on this selection.".into(),
@@ -188,6 +192,7 @@ struct Selection {
     revision: i64,
     seed: String,
     sort: String,
+    total_order: String,
     timings: [f64; 4],
 }
 fn text(b: &Bag, p: &str) -> Result<String, String> {
@@ -562,6 +567,7 @@ impl Selection {
                     .map(|(f, d)| format!("${f} {}", if *d == "a" { "ASC" } else { "DESC" }))
                     .collect::<Vec<_>>();
                 order.push(column_names.clone());
+                self.total_order = order.join(", ");
                 opts.extend([
                     ("columns", column_names.into()),
                     ("order_by", order.join(", ").into()),
@@ -573,6 +579,12 @@ impl Selection {
                     &fields,
                 )?
             } else {
+                let mut order = criteria
+                    .iter()
+                    .map(|(f, d)| format!("${f} {}", if *d == "a" { "ASC" } else { "DESC" }))
+                    .collect::<Vec<_>>();
+                order.push("$_rowidx".to_owned());
+                self.total_order = order.join(", ");
                 rows(
                     cached
                         .fetch(client, kw! {start:start,count:count})
@@ -737,6 +749,10 @@ impl Drop for Selection {
 }
 
 #[cfg(test)]
+#[path = "../tests/invoice-parity/views.rs"]
+mod invoice_views;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn invoice_source() -> Result<genro_bag::Bag, String> {
@@ -767,6 +783,7 @@ mod tests {
     fn invoice_windows_and_groups_share_cache() {
         let dsn = std::env::var("ASQUEEL_PG_DSN").unwrap();
         let mut client = Client::connect(&dsn, NoTls).unwrap();
+        invoice_views::check(&mut client);
         asqueel::cached_fetch::install(&mut client).unwrap();
         client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date,qty integer DEFAULT 2);CREATE TABLE billing.detail(id integer PRIMARY KEY,parent_id integer,amount numeric,label text);INSERT INTO billing.detail VALUES (1,1,2.50,'A'),(2,1,3.50,'B');CREATE INDEX ON billing.detail(parent_id);
             INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END,CASE WHEN i%3=0 THEN NULL ELSE DATE '2022-01-02' END FROM generate_series(1,410429) i").unwrap();
@@ -782,12 +799,28 @@ mod tests {
         }
         .selection();
         let source = invoice_source().unwrap();
+        let root = crate::asqueel_relations::relation_level(
+            &source,
+            &["billing.invoice_row"],
+            &serde_json::json!({"table":"billing.invoice_row"}),
+        )
+        .unwrap();
+        let Value::Object(cell) = &root.get_node("state").unwrap().attrs["fieldcellattr"] else {
+            panic!()
+        };
+        assert_eq!(cell["dtype"], Value::from("T"));
+        assert!(!cell.contains_key("sqlcolumn"));
         let tree = crate::asqueel_relations::relation_level(
             &source,
             &["billing.invoice_row"],
             &serde_json::json!({"table":"billing.invoice_row","path":"@details"}),
         )
         .unwrap();
+        assert!(!tree
+            .get_node("amount")
+            .unwrap()
+            .attrs
+            .contains_key("fieldcellattr"));
         assert_eq!(
             tree.get_node("amount").unwrap().attrs["many_path"],
             Value::from("details")
@@ -858,6 +891,34 @@ mod tests {
             Scalar::Decimal(Decimal::new(750, 0)).into(),
         ]);
         assert_eq!(state.totals(&total).unwrap(), expected);
+        let mut part = total.clone();
+        part.set_item("subtotal", Value::List(vec!["state".into()]))
+            .unwrap();
+        part.set_item("start", 200_i64).unwrap();
+        part.set_item("count", 50_i64).unwrap();
+        let reply = state.selection_totals(&part).unwrap();
+        let Value::Object(closed) = &reply["subtotals"] else {
+            panic!()
+        };
+        assert_eq!(closed.len(), 1);
+        let Value::List(items) = &closed["249"] else {
+            panic!()
+        };
+        let Value::Object(item) = &items[0] else {
+            panic!()
+        };
+        assert_eq!(
+            item["values"],
+            Value::List(vec![
+                Scalar::Decimal(Decimal::from(500)).into(),
+                Scalar::Decimal(Decimal::from(750)).into()
+            ])
+        );
+        part.set_item("start", 0_i64).unwrap();
+        assert_eq!(
+            state.selection_totals(&part).unwrap()["subtotals"],
+            Value::Object(Attrs::new())
+        );
         col.set_item("field", "@details.label").unwrap();
         col.set_item("operations", "join").unwrap();
         col.set_item("separator", " | ").unwrap();
@@ -877,6 +938,14 @@ mod tests {
             .any(|v| *v == Value::from("A | B") || *v == Value::from("B | A")));
         col.set_item("operations", "sum").unwrap();
         assert!(state.column(&mut data, &col).is_err());
+        let mut grouped = Bag::new();
+        grouped
+            .set_item("plan", include_str!("../tests/invoice-parity/groups.json"))
+            .unwrap();
+        grouped.set_item("tree", false).unwrap();
+        grouped.set_item("counter", true).unwrap();
+        state.branch(&mut data, &grouped).unwrap();
+        assert_eq!(integer(&data, "selection_group_window.total").unwrap(), 4);
         drop(state);
         let mut state = VirtualSelectionStore {
             source: invoice_source,
