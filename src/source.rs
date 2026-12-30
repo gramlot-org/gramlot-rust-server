@@ -1217,6 +1217,8 @@ impl GramlotBuilder {
         let delrow = take("delrow").unwrap_or(false.into());
         let delrow_label = take("delrow_label").filter(|value| !value.is_null());
         let gridsemaphore = take("gridsemaphore").unwrap_or(false.into());
+        let configurable = take("configurable").unwrap_or(false.into());
+        let palette = take("configuratorPalette").unwrap_or(false.into());
         let groupable = take("groupable").unwrap_or(false.into());
         if boolean(&groupable) == Some(true) {
             let table = take("table");
@@ -1272,6 +1274,8 @@ impl GramlotBuilder {
             ("duprow", &duprow),
             ("gridsemaphore", &gridsemaphore),
             ("groupable", &groupable),
+            ("configurable", &configurable),
+            ("configuratorPalette", &palette),
         ] {
             if boolean(value).is_none() {
                 return Err(format!("frameGrid {name} requires a boolean"));
@@ -1378,6 +1382,21 @@ impl GramlotBuilder {
                 Value::default(),
                 self::attrs([("searchOn", search_on), ("searchHelp", search_help)]),
             )?;
+        }
+        if boolean(&configurable) == Some(true) {
+            self.call(
+                Some(&bar),
+                "menuline",
+                Value::default(),
+                self::attrs([
+                    ("command", "grid:configurable".into()),
+                    ("node_label", "configurable".into()),
+                    ("labelPosition", "tooltip".into()),
+                ]),
+            )?;
+        }
+        if boolean(&palette) == Some(true) {
+            self.grid_view_menu(&bar)?;
         }
         if let Some(parameters) = picker {
             let mut line = self::attrs([
@@ -1683,37 +1702,7 @@ impl GramlotBuilder {
                 ]),
             )?;
         }
-        let settings = self.call(
-            Some(&menu),
-            "menuline",
-            Value::default(),
-            attrs([
-                ("caption", "Grid configurator".into()),
-                ("icon", "settings".into()),
-                ("labelPosition", "tooltip".into()),
-            ]),
-        )?;
-        let views = self.call(Some(&settings), "menu", Value::default(), Attrs::new())?;
-        for (caption, action) in [
-            ("Edit", "edit"),
-            ("Save view", "save"),
-            ("Load view", "load"),
-            ("Delete view", "delete"),
-        ] {
-            self.call(
-                Some(&views),
-                "menuline",
-                Value::default(),
-                attrs([
-                    ("command", "grid:configuratorPalette".into()),
-                    ("caption", caption.into()),
-                    (
-                        "parameters",
-                        Value::Object(attrs([("action", action.into())])),
-                    ),
-                ]),
-            )?;
-        }
+        self.grid_view_menu(&menu)?;
         self.call(Some(&pane),"dataController",Value::default(),attrs([("script","if(active) gramlot.publish({topic:'selection_branch',server:true},{keys:opened && keys || []})".into()),("keys","^.keys".into()),("opened","^.open".into()),("active","^.rows_meta".into()),("_delay",100.into())]))?;
         self.call(Some(&pane),"dataController",Value::default(),attrs([("script","if(v && win) gramlot.publish({topic:'selection_branch',server:true},{start:v.start,count:v.count,revision:win.getItem('revision')})".into()),("v","^.viewport".into()),("win","=.window".into()),("_delay",35.into())]))?;
         self.call(
@@ -1727,6 +1716,44 @@ impl GramlotBuilder {
                 ("_delay", 80.into()),
             ]),
         )?;
+        Ok(())
+    }
+
+    fn grid_view_menu(&mut self, menu: &SourceNode) -> Result<()> {
+        let settings = self.call(
+            Some(menu),
+            "menuline",
+            Value::default(),
+            attrs([
+                ("caption", "Grid configurator".into()),
+                ("node_label", "configuratorPalette".into()),
+                ("icon", "settings".into()),
+                ("labelPosition", "tooltip".into()),
+            ]),
+        )?;
+        let views = self.call(Some(&settings), "menu", Value::default(), Attrs::new())?;
+        for (caption, action, icon) in [
+            ("Edit", "edit", "edit"),
+            ("Save view", "save", "save"),
+            ("Load view", "load", "folder"),
+            ("Delete view", "delete", "delete"),
+        ] {
+            self.call(
+                Some(&views),
+                "menuline",
+                Value::default(),
+                attrs([
+                    ("command", "grid:configuratorPalette".into()),
+                    ("caption", caption.into()),
+                    ("node_label", action.into()),
+                    ("icon", icon.into()),
+                    (
+                        "parameters",
+                        Value::Object(attrs([("action", action.into())])),
+                    ),
+                ]),
+            )?;
+        }
         Ok(())
     }
 
@@ -2114,6 +2141,22 @@ mod picker_tests {
                 Value::Object(attrs([("value", "^active$".into())])),
             ),
         ])
+    }
+
+    #[test]
+    fn invoice_routes_configurator_options_to_the_grid() {
+        let mut builder = GramlotBuilder::new();
+        let mut args = invoice();
+        args.insert("configuratorPalette".into(), true.into());
+        args.insert("viewStore".into(), "views".into());
+        args.insert("onDroppedColumn".into(), "invoice.column".into());
+        let frame = builder.frame_grid(None, args).unwrap();
+        let grid = builder.frame_grid_node(&frame).unwrap();
+        let data = write_source(&builder.wire_source(None).unwrap()).unwrap();
+        assert!(data.contains("grid:configuratorPalette") && data.contains("grid:picker"));
+        let node = builder.source.get_node(&grid.path.join(".")).unwrap();
+        assert_eq!(node.attrs["viewStore"], Value::from("views"));
+        assert_eq!(node.attrs["onDroppedColumn"], Value::from("invoice.column"));
     }
 
     #[test]
