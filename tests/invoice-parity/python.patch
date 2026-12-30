@@ -1,0 +1,26 @@
+diff --git a/src/gramlot_py_server/db/selection_totals.py b/src/gramlot_py_server/db/selection_totals.py
+index f10b0db..f1d3467 100644
+--- a/src/gramlot_py_server/db/selection_totals.py
++++ b/src/gramlot_py_server/db/selection_totals.py
+@@ -29,7 +29,7 @@ def totals_projection(plan, fields):
+             from decimal import Decimal
+             key = 'grid_literal_' + str(len(parameters))
+             parameters[key] = Decimal(value)
+-            return ':' + key
++            return 'CAST(:' + key + ' AS NUMERIC)'
+         op = node.get('operator')
+         if kind == 'unary' and op in ('+', '-'):
+             return '(' + op + expression(node.get('child'), depth+1) + ')'
+diff --git a/tests/test_selection_totals.py b/tests/test_selection_totals.py
+index 5da1ff1..b86bf8b 100644
+--- a/tests/test_selection_totals.py
++++ b/tests/test_selection_totals.py
+@@ -13,7 +13,7 @@ def test_totals_use_authorized_aliases_and_bound_literals():
+     plan = [dict(kind='binary', operator='/', left=dict(kind='name', value='amount'),
+                  right=dict(kind='number', value='2.5'))]
+     sql, params = totals_projection(json.dumps(plan), {'amount': 'line_total'})
+-    assert sql == 'SUM(((1.0 * $line_total) / NULLIF(:grid_literal_0, 0))) AS grid_sum_0'
++    assert sql == 'SUM(((1.0 * $line_total) / NULLIF(CAST(:grid_literal_0 AS NUMERIC), 0))) AS grid_sum_0'
+     assert params == {'grid_literal_0': Decimal('2.5')}
+ 
+ 

@@ -39,7 +39,7 @@ jobs:
           python-version: '3.x'
       - uses: actions/setup-node@v6
         with:
-          node-version: 'node'
+          node-version: '26.x'
       - name: Record inputs and sample disk usage
         run: |
           for repo in . python-server js-server; do git -C "$repo" rev-parse HEAD; done
@@ -68,6 +68,7 @@ jobs:
       - name: Python grouped selection
         id: python
         run: |
+          git -C python-server apply ../tests/invoice-parity/python.patch
           python -m pip install ./python-server 'asqueel[postgresql]'
           python -m pip list | grep -E 'gramlot|asqueel|genro|psycopg'
           python tests/invoice-parity/python_store.py
@@ -79,6 +80,12 @@ jobs:
           npm install --workspaces=false --no-package-lock --ignore-scripts --no-audit --no-fund @gramlot/gramlot @asqueel/asqueel-js pg
           npm list --workspaces=false --depth=0
           node node_store.mjs
+      - name: Verify the adapter change before committing
+        if: always() && steps.python.outcome == 'success'
+        working-directory: python-server
+        run: |
+          python -m pip install -e '.[test,uvicorn,django,flask,fastapi,kajenn,kajennspa,kajenn-asqueel,postgresql,system-monitor,gallery,docs]' 'kajenn-db[asqueel,sqlalchemy,django]' 'asqueel[migration,postgresql]'
+          python -m pytest -q
       - name: Report duration and disk use
         if: always()
         run: |

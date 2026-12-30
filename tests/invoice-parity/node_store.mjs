@@ -27,7 +27,7 @@ class Store extends VirtualSelectionStore {
 }
 const store=new Store();
 store._application=()=>({billing:{async openCachedSelection(){
-    const adapter=await openNodePostgres({database:'postgres'});
+    const adapter=await openNodePostgres({database:'postgres'},{readOnly:false});
     return {adapter,queries:model.queries(adapter)};
 }}});
 store.start();
