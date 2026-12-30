@@ -56,7 +56,7 @@ jobs:
         working-directory: js-server
         env:
           GRAMLOT_SOURCE_REF: develop
-          GRAMLOT_REF: feat/invoice-configurator-073
+          GRAMLOT_REF: 4b23d443fdf784113ec4e1803e2bfec439f45b33
         run: |
           npm pkg set 'devDependencies.pg=*' -w server
           python scripts/prepare_source_dependencies.py
