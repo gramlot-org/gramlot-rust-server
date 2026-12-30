@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: gramlot-org/gramlot-js-server
-          ref: develop
+          ref: feat/invoice-configurator-073
           path: js-server
       - uses: actions/setup-python@v6
         with:
@@ -58,7 +58,6 @@ jobs:
           GRAMLOT_SOURCE_REF: develop
           GRAMLOT_REF: feat/invoice-configurator-073
         run: |
-          git apply ../tests/invoice-parity/node.patch
           npm pkg set 'devDependencies.pg=*' -w server
           python scripts/prepare_source_dependencies.py
       - name: Generate the Rust Source grammar from the same core
@@ -67,18 +66,18 @@ jobs:
           node tree/grammar.mjs "$core/js" "$RUNNER_TEMP/tree.json"
           diff -q tree/tree.json "$RUNNER_TEMP/tree.json"
           python -m pip install "$core"
-          PYTHONPATH="$core/src" python tree/source_grammar.py tree/tree.json src/source_grammar.json
+          python -m pip show gramlot | grep "^Version:"
+          PYTHONPATH="$core/src" python tree/source_grammar.py tree/tree.json "$RUNNER_TEMP/source_grammar.json"
+          cmp src/source_grammar.json "$RUNNER_TEMP/source_grammar.json"
           sha256sum src/source_grammar.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: invoice-source-grammar
-          path: src/source_grammar.json
-          retention-days: 1
       - name: Rust cache, related fields, totals, groups and branches
         run: |
           cargo update
           cargo tree --features asqueel | grep -E 'gramlot-|genro-|asqueel'
-          cargo test --features asqueel --lib
+          cargo test --features asqueel
+          sha256sum target/debug/examples/document_http
+          python3 -u tests/document_http.py target/debug/examples/document_http
+          cargo test --no-default-features
           cargo test --features asqueel --lib invoice_windows_and_groups_share_cache -- --ignored
           find target/debug -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
       - name: Recreate the first 500 rows dropped by the Rust cache test
@@ -92,7 +91,6 @@ jobs:
       - name: Python grouped selection
         id: python
         run: |
-          git -C python-server apply ../tests/invoice-parity/python.patch
           python -m pip install ./python-server 'asqueel[postgresql]'
           python -m pip list | grep -E 'gramlot|asqueel|genro|psycopg'
           python tests/invoice-parity/python_store.py
