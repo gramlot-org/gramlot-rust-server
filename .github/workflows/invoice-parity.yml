@@ -56,7 +56,7 @@ jobs:
           cargo update
           cargo tree --features asqueel | grep -E 'gramlot-|genro-|asqueel'
           cargo test --features asqueel --lib invoice_windows_and_groups_share_cache -- --ignored
-          find target/debug/deps -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
+          find target/debug -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
       - name: Recreate the first 500 rows dropped by the Rust cache test
         run: |
           psql -v ON_ERROR_STOP=1 <<'SQL'
