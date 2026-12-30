@@ -1,121 +1,34 @@
-diff --git a/src/gramlot_py_server/db/selection_totals.py b/src/gramlot_py_server/db/selection_totals.py
-index f10b0db..f63c912 100644
---- a/src/gramlot_py_server/db/selection_totals.py
-+++ b/src/gramlot_py_server/db/selection_totals.py
-@@ -4,7 +4,7 @@ import json
- import re
- 
- 
--def totals_projection(plan, fields):
-+def totals_projection(plan, fields, *, aggregate=True):
-     """Identifiers are server-owned projection aliases. Values never become SQL."""
-     if not isinstance(plan, str) or len(plan) > 32768:
-         raise ValueError('Invalid totals request')
-@@ -29,7 +29,7 @@ def totals_projection(plan, fields):
-             from decimal import Decimal
-             key = 'grid_literal_' + str(len(parameters))
-             parameters[key] = Decimal(value)
--            return ':' + key
-+            return 'CAST(:' + key + ' AS NUMERIC)'
-         op = node.get('operator')
-         if kind == 'unary' and op in ('+', '-'):
-             return '(' + op + expression(node.get('child'), depth+1) + ')'
-@@ -43,5 +43,42 @@ def totals_projection(plan, fields):
-             return f'({left} {op} {right})'
-         raise ValueError('Unsupported field or expression for a selection total')
- 
--    projection = [f'SUM({expression(tree)}) AS grid_sum_{i}' for i, tree in enumerate(columns)]
-+    project = 'SUM' if aggregate else ''
-+    projection = [f'{project}({expression(tree)}) AS grid_sum_{i}' for i, tree in enumerate(columns)]
-     return ', '.join(projection), parameters
-+
-+
-+def closing_totals(cached, plan, fields, dimensions, order, where, params, subtotal, start, count, total):
-+    """Walk backwards to the first open run, retaining only this window's closures."""
-+    if (not isinstance(subtotal, list) or not 1 <= len(subtotal) <= 64
-+            or len(set(subtotal)) != len(subtotal) or not set(subtotal) <= dimensions.keys()
-+            or type(start) is not int or type(count) is not int or start < 0
-+            or not 1 <= count <= 2000 or start + count > total):
-+        raise ValueError('Invalid subtotal window')
-+    columns, literals = totals_projection(plan, fields, aggregate=False)
-+    names = [f'grid_sum_{i}' for i in range(len(json.loads(plan)))]
-+    columns += ', ' + ', '.join('$' + dimensions[f] + ' AS dimension_' + str(i) for i, f in enumerate(subtotal))
-+    result, runs = {}, {}
-+    end = start + count
-+    stop = min(total, end + 1)
-+    while stop:
-+        offset = max(0, stop - 2048)
-+        records = cached.query(columns=columns, where=where, sqlparams={**params, **literals},
-+                               order_by=order, offset=offset, limit=stop-offset).fetch(row_factory=dict)
-+        if len(records) != stop - offset:
-+            raise ValueError('Selection changed')
-+        for position in reversed(range(offset, stop)):
-+            row = records[position-offset]
-+            for i, field in enumerate(subtotal):
-+                value = row['dimension_' + str(i)]
-+                if field not in runs or runs[field][0] != value:
-+                    sums = [0] * len(names)
-+                    runs[field] = (value, sums, position)
-+                    if start <= position < end:
-+                        result.setdefault(str(position), []).append(dict(field=field, values=sums))
-+                for j, name in enumerate(names):
-+                    runs[field][1][j] += row[name] or 0
-+            if position < start and all(run[2] < start or run[2] >= end for run in runs.values()):
-+                return result
-+        stop = offset
-+    return result
-diff --git a/src/gramlot_py_server/db/virtual_selection.py b/src/gramlot_py_server/db/virtual_selection.py
-index e587d25..58e5278 100644
---- a/src/gramlot_py_server/db/virtual_selection.py
-+++ b/src/gramlot_py_server/db/virtual_selection.py
-@@ -178,13 +178,13 @@ class VirtualSelectionStore(_GroupControls, PageStore):
-         self._total_context = None
-         root.dataController(func='selection_totals', subscribe_selection_totals=True)
- 
--    def selection_totals(self, node, request, revision, plan, _subscription_metadata=None):
--        from .selection_totals import totals_projection
-+    def selection_totals(self, node, request, revision, plan, _subscription_metadata=None, subtotal=None, start=None, count=None):
-+        from .selection_totals import totals_projection, closing_totals
-         response = dict(request=request)
-         try:
-             if self._total_context is None or revision != self._revision:
-                 raise ValueError('Selection changed')
--            fields, where, params = self._total_context
-+            fields, where, params, dimensions, order = self._total_context
-             columns, literals = totals_projection(plan, fields)
-             if literals.keys() & params.keys():
-                 raise ValueError('Conflicting parameters')
-@@ -192,6 +192,9 @@ class VirtualSelectionStore(_GroupControls, PageStore):
-                 cached = db.table(self.table).cached(self._owner + ':rows')
-                 query = cached.query(columns=columns, where=where, sqlparams={**params, **literals})
-                 record = query.fetch(row_factory=dict)[0]
-+                if subtotal is not None:
-+                    response['subtotals'] = closing_totals(cached, plan, fields, dimensions, order, where, params,
-+                                                           subtotal, start, count, self._detail_total)
-                 response['values'] = [record['grid_sum_'+str(i)] for i in range(len(record))]
-         except Exception:
-             logging.getLogger(__name__).exception('Selection totals failed')
-@@ -466,7 +469,9 @@ class VirtualSelectionStore(_GroupControls, PageStore):
-         if self._column_specs:
-             aliases = {k: self._cached_field(k) for k in (*self.fields, *extra)
-                        if self._column_types.get(k) in ('N', 'R', 'L', 'I', 'F')}
--            self._total_context = (aliases, where, dict(params or {}))
-+            dimensions = {k: self._cached_field(self.display_fields.get(k, k)) for k in (*self.fields, *extra)
-+                          if k not in aliases}
-+            self._total_context = (aliases, where, dict(params or {}), dimensions, ', '.join(order) or None)
-         return Bag(dict(rows=rows, window=dict(start=start, total=self._detail_total, sum_columns=bool(self._column_specs),
-                         revision=self._revision, sortedBy=criteria)))
- 
-diff --git a/tests/test_selection_totals.py b/tests/test_selection_totals.py
-index 5da1ff1..b86bf8b 100644
---- a/tests/test_selection_totals.py
-+++ b/tests/test_selection_totals.py
-@@ -13,7 +13,7 @@ def test_totals_use_authorized_aliases_and_bound_literals():
-     plan = [dict(kind='binary', operator='/', left=dict(kind='name', value='amount'),
-                  right=dict(kind='number', value='2.5'))]
-     sql, params = totals_projection(json.dumps(plan), {'amount': 'line_total'})
--    assert sql == 'SUM(((1.0 * $line_total) / NULLIF(:grid_literal_0, 0))) AS grid_sum_0'
-+    assert sql == 'SUM(((1.0 * $line_total) / NULLIF(CAST(:grid_literal_0 AS NUMERIC), 0))) AS grid_sum_0'
-     assert params == {'grid_literal_0': Decimal('2.5')}
- 
- 
+diff --git a/src/gramlot_py_server/asqueel_relations.py b/src/gramlot_py_server/asqueel_relations.py
+index a302fe1..12bdcb7 100644
+--- a/src/gramlot_py_server/asqueel_relations.py
++++ b/src/gramlot_py_server/asqueel_relations.py
+@@ -130,9 +130,13 @@ class AsqueelRelations:
+                               column_kind=_COLUMN_KINDS[column.tag], root_table_caption=_display_caption(root_table.name_long),
+                               badge=column.dtype)
+             result.set_item(column.name, None, _attributes=attributes)
+-        if many:
+-            for item in result.get_nodes():
++        for item in result.get_nodes():
++            if many:
+                 item.attr['many_path'] = '.'.join(many)
++            elif item.attr['node_kind'] == 'column':
++                item.attr['fieldcellattr'] = dict(name=item.attr['caption'], dtype=item.attr['dtype'],
++                                                  **{key: item.attr[key] for key in ('format', 'width')
++                                                     if isinstance(item.attr.get(key), str)})
+         groups = _group_names(current_table)
+         grouped = Bag()
+         for node in sorted(result.get_nodes(), key=lambda item: (item.attr.get('group') or '').split('.')):
+diff --git a/tests/kajenn/test_asqueel_relations.py b/tests/kajenn/test_asqueel_relations.py
+index 20cffd3..f13934d 100644
+--- a/tests/kajenn/test_asqueel_relations.py
++++ b/tests/kajenn/test_asqueel_relations.py
+@@ -96,6 +96,9 @@ def test_asqueel_levels_are_lazy_and_restricted():
+         assert root.get_node('contact.email').attr['caption'] == 'Email'
+         assert root.get_node('contact.email').attr['fieldpath'] == 'email'
+         assert root.get_node('contact.email').attr['badge'] == 'T'
++        cell = root.get_node('contact.email').attr['fieldcellattr']
++        assert cell['name'] == 'Email' and cell['dtype'] == 'T'
++        assert cell.keys() <= {'name', 'dtype', 'format', 'width'}
+         assert root.get_node('upper_email').attr['column_kind'] == 'formula'
+         assert root.get_node('upper_email').attr['dtype'] == 'T'
+         assert root.get_node('upper_email').attr['caption'] == 'Upper email'

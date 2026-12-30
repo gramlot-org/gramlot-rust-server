@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {defineModel} from '@asqueel/asqueel-js';
 import {openNodePostgres} from '@asqueel/asqueel-js/adapters/postgres';
@@ -70,6 +71,10 @@ try {
     store.selection_branch(null,{keys:[...store.report.branches.keys()].slice(0,1)});
     await store.pending;
     await check(250);
+    store.selection_branch(null,{plan:readFileSync('groups.json','utf8'),tree:false,counter:true});
+    await store.pending;
+    assert.equal(store.report.window?.getItem('total'),4,store.data.getItem('selection_group_error'));
+    assert.equal(store.report.rows.getNodes().reduce((sum,n)=>sum+Number(n.getAttr('m0')),0),125250);
 } finally {
     store.close();
     await store.pending;

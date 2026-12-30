@@ -1,5 +1,6 @@
 """Use the adapter's grouped detail store against the disposable Rust invoice fixture."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -75,5 +76,9 @@ try:
     assert len(store._report.branches) == 2
     store.selection_branch(None, keys=[next(iter(store._report.branches))])
     check(250)
+    store.selection_branch(None, plan=Path(__file__).with_name('groups.json').read_text(), tree=False, counter=True,
+                           _subscription_metadata={'pageId': 'probe'})
+    assert store.data['selection_group_window.total'] == 4
+    assert sum(row.attr['m0'] for row in store.data['selection_groups'].nodes) == 125250
 finally:
     store.close()

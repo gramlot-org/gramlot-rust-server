@@ -799,12 +799,28 @@ mod tests {
         }
         .selection();
         let source = invoice_source().unwrap();
+        let root = crate::asqueel_relations::relation_level(
+            &source,
+            &["billing.invoice_row"],
+            &serde_json::json!({"table":"billing.invoice_row"}),
+        )
+        .unwrap();
+        let Value::Object(cell) = &root.get_node("state").unwrap().attrs["fieldcellattr"] else {
+            panic!()
+        };
+        assert_eq!(cell["dtype"], Value::from("T"));
+        assert!(!cell.contains_key("sqlcolumn"));
         let tree = crate::asqueel_relations::relation_level(
             &source,
             &["billing.invoice_row"],
             &serde_json::json!({"table":"billing.invoice_row","path":"@details"}),
         )
         .unwrap();
+        assert!(!tree
+            .get_node("amount")
+            .unwrap()
+            .attrs
+            .contains_key("fieldcellattr"));
         assert_eq!(
             tree.get_node("amount").unwrap().attrs["many_path"],
             Value::from("details")
@@ -922,6 +938,14 @@ mod tests {
             .any(|v| *v == Value::from("A | B") || *v == Value::from("B | A")));
         col.set_item("operations", "sum").unwrap();
         assert!(state.column(&mut data, &col).is_err());
+        let mut grouped = Bag::new();
+        grouped
+            .set_item("plan", include_str!("../tests/invoice-parity/groups.json"))
+            .unwrap();
+        grouped.set_item("tree", false).unwrap();
+        grouped.set_item("counter", true).unwrap();
+        state.branch(&mut data, &grouped).unwrap();
+        assert_eq!(integer(&data, "selection_group_window.total").unwrap(), 4);
         drop(state);
         let mut state = VirtualSelectionStore {
             source: invoice_source,

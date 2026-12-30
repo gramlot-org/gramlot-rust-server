@@ -40,6 +40,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '26.x'
+          check-latest: true
       - name: Record inputs and sample disk usage
         run: |
           for repo in . python-server js-server; do git -C "$repo" rev-parse HEAD; done
@@ -51,10 +52,33 @@ jobs:
           python -V
           date +%s > "$RUNNER_TEMP/started"
           nohup setsid bash -c 'while true; do df --output=used -k . | tail -1 >> "$1"; sleep 2; done' monitor "$RUNNER_TEMP/space" </dev/null >/dev/null 2>&1 &
+      - name: Prepare the coordinated adapter dependencies
+        working-directory: js-server
+        env:
+          GRAMLOT_SOURCE_REF: develop
+          GRAMLOT_REF: feat/invoice-configurator-073
+        run: |
+          git apply ../tests/invoice-parity/node.patch
+          npm pkg set 'devDependencies.pg=*' -w server
+          python scripts/prepare_source_dependencies.py
+      - name: Generate the Rust Source grammar from the same core
+        run: |
+          core="$PWD/js-server/build/source-dependencies/gramlot"
+          node tree/grammar.mjs "$core/js" "$RUNNER_TEMP/tree.json"
+          diff -q tree/tree.json "$RUNNER_TEMP/tree.json"
+          python -m pip install "$core"
+          PYTHONPATH="$core/src" python tree/source_grammar.py tree/tree.json src/source_grammar.json
+          sha256sum src/source_grammar.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invoice-source-grammar
+          path: src/source_grammar.json
+          retention-days: 1
       - name: Rust cache, related fields, totals, groups and branches
         run: |
           cargo update
           cargo tree --features asqueel | grep -E 'gramlot-|genro-|asqueel'
+          cargo test --features asqueel --lib
           cargo test --features asqueel --lib invoice_windows_and_groups_share_cache -- --ignored
           find target/debug -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
       - name: Recreate the first 500 rows dropped by the Rust cache test
@@ -68,24 +92,17 @@ jobs:
       - name: Python grouped selection
         id: python
         run: |
+          git -C python-server apply ../tests/invoice-parity/python.patch
           python -m pip install ./python-server 'asqueel[postgresql]'
           python -m pip list | grep -E 'gramlot|asqueel|genro|psycopg'
           python tests/invoice-parity/python_store.py
           python tests/invoice-parity/views.py
-      - name: Prepare the coordinated adapter dependencies
-        working-directory: js-server
-        env:
-          GRAMLOT_SOURCE_REF: develop
-          GRAMLOT_REF: feat/invoice-configurator-073
-        run: |
-          git apply ../tests/invoice-parity/node.patch
-          npm pkg set 'devDependencies.pg=*' -w server
-          python scripts/prepare_source_dependencies.py
       - name: Node grouped selection
         run: |
-          cp tests/invoice-parity/{node_store,views}.mjs js-server/server/
-          cd js-server/server
+          cp tests/invoice-parity/{node_store,views}.mjs tests/invoice-parity/groups.json js-server/server/
+          cd js-server
           npm list -w server --depth=0
+          cd server
           node node_store.mjs
           PYTHONPATH=../build/source-dependencies/gramlot/src python ../../tests/invoice-parity/personal.py > personal.tytx
           cp ../../tests/invoice-parity/personal.mjs .
@@ -105,6 +122,12 @@ jobs:
           chromium=$(node -p "require('../node_modules/playwright').chromium.executablePath()")
           node test/browser.mjs node ../node_modules/playwright/index.mjs "$chromium"
           node test/browser.mjs bun ../node_modules/playwright/index.mjs "$chromium"
+      - name: Verify the Python relation metadata before committing
+        if: always() && steps.python.outcome == 'success'
+        working-directory: python-server
+        run: |
+          python -m pip install -e '.[test,uvicorn,django,flask,fastapi,kajenn,kajennspa,kajenn-asqueel,postgresql,system-monitor,gallery,docs]' 'kajenn-db[asqueel,sqlalchemy,django]' 'asqueel[migration,postgresql]'
+          python -m pytest -q
       - name: Report duration and disk use
         if: always()
         run: |

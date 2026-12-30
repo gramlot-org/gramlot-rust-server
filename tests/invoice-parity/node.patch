@@ -1,32 +1,34 @@
+diff --git a/server/src/db/asqueel-relations.mjs b/server/src/db/asqueel-relations.mjs
+index 3d7e3bd..7a42f91 100644
+--- a/server/src/db/asqueel-relations.mjs
++++ b/server/src/db/asqueel-relations.mjs
+@@ -74,2 +74,7 @@ export function relationLevel(source, roots, request) {
+         if (dtype === null) throw new Error('Missing field type');
++        if (!level.many.length) {
++            attrs.fieldcellattr = {name:caption(column), dtype};
++            for (const key of ['format','width'])
++                if (typeof attrs[key] === 'string') attrs.fieldcellattr[key] = attrs[key];
++        }
+         level.item(bag, column.label, caption(column), dtype, null, attrs);
 diff --git a/server/src/db/selection-projection.mjs b/server/src/db/selection-projection.mjs
 index 42d6c93..acc4dc0 100644
 --- a/server/src/db/selection-projection.mjs
 +++ b/server/src/db/selection-projection.mjs
-@@ -44,7 +44,7 @@ function measure(source, table, field, operations, separator=', ') {
-     return {field:alias, name,dtype,expression,params};
- }
+@@ -46,3 +46,3 @@ function measure(source, table, field, operations, separator=', ') {
  
 -export function totalsProjection(plan, fields) {
 +export function totalsProjection(plan, fields, aggregate=true) {
      if (typeof plan!=='string'||plan.length>32768) throw Error('Invalid totals request');
-     const trees=JSON.parse(plan), sqlparams={};
-     if (!Array.isArray(trees)||!trees.length||trees.length>64) throw Error('Invalid number of totals');
-@@ -67,7 +67,7 @@ export function totalsProjection(plan, fields) {
-         }
-         throw Error('Unsupported total');
+@@ -69,3 +69,3 @@ export function totalsProjection(plan, fields) {
      }
 -    return {columns:trees.map((tree,i)=>'SUM('+compile(tree)+') AS grid_sum_'+i).join(', '),sqlparams,size:trees.length};
 +    return {columns:trees.map((tree,i)=>(aggregate?'SUM(':'(')+compile(tree)+') AS grid_sum_'+i).join(', '),sqlparams,size:trees.length};
  }
- 
- export class Projection {
 diff --git a/server/src/db/virtual-selection.mjs b/server/src/db/virtual-selection.mjs
 index a2ca0c2..58e0c32 100644
 --- a/server/src/db/virtual-selection.mjs
 +++ b/server/src/db/virtual-selection.mjs
-@@ -98,7 +98,41 @@ export class VirtualSelectionStore extends BasePageStore {
-             }
-         });
+@@ -100,3 +100,37 @@ export class VirtualSelectionStore extends BasePageStore {
      }
 -    selection_totals(node,{request,revision,plan,_subscription_metadata}) {
 +    async closures(cache,filter,plan,fields,start,count) {
@@ -65,25 +67,40 @@ index a2ca0c2..58e0c32 100644
 +
 +    selection_totals(node,{request,revision,plan,subtotal,start,count,_subscription_metadata}) {
          this.pending=this.pending.then(async()=>{
-             if(this.closed)return;
-             const result={request};
-@@ -108,6 +142,7 @@ export class VirtualSelectionStore extends BasePageStore {
-                 const filter=this.report?.selected.length?this.report.filter(this.report.selected):{};
-                 const cache=this.table.cached(this.owner+':rows',this.adapter);
+@@ -110,2 +144,3 @@ export class VirtualSelectionStore extends BasePageStore {
                  const [row]=await cache.query({...filter,columns,sqlparams:{...filter.sqlparams,...sqlparams}}).fetch();
 +                if(subtotal!==undefined)result.subtotals=await this.closures(cache,filter,plan,subtotal,start,count);
                  result.values=Array.from({length:size},(_,i)=>{
-                     const value=row['grid_sum_'+i];
-                     return value==null?null:createDecimal(String(value));
-@@ -164,9 +199,11 @@ export class VirtualSelectionStore extends BasePageStore {
-                 start=criteriaChanged?0:Math.min(start,Math.max(0,this.total-count));
-                 const order=criteria.map(([field,d])=>'$'+field+(d==='a'?' ASC':' DESC'));
+@@ -166,2 +201,3 @@ export class VirtualSelectionStore extends BasePageStore {
                  const order_by=[...order,...fields.filter(f=>!seen.has(f)).map(f=>'$'+f)].join(', ');
 +                this.totalOrder=order_by;
                  records=await cache.query({...filter,columns:fields.map(f=>'$'+f).join(', '),order_by,limit:count,offset:start}).fetch();
-             }else{
+@@ -169,2 +205,3 @@ export class VirtualSelectionStore extends BasePageStore {
                  start=criteriaChanged?0:Math.min(start,Math.max(0,this.total-count));
 +                this.totalOrder=[...criteria.map(([f,d])=>'$'+f+(d==='a'?' ASC':' DESC')),'$_rowidx'].join(', ');
                  records=await cache.fetch({start,count});
-             }
-             window_ms=performance.now()-tick;
+diff --git a/server/test/asqueel.test.mjs b/server/test/asqueel.test.mjs
+index 1e8769c..55ec9d5 100644
+--- a/server/test/asqueel.test.mjs
++++ b/server/test/asqueel.test.mjs
+@@ -22,2 +22,6 @@ test('the root level shows the columns, each foreign key after its column, then
+     assert.equal(name.getAttr('_meta'), null);
++    const cell = name.getAttr('fieldcellattr');
++    assert.equal(cell.name, 'Customer');
++    assert.equal(cell.dtype, 'T');
++    assert.ok(Object.keys(cell).every(key=>['name','dtype','format','width'].includes(key)));
+     const state = level.getNode('@state');
+diff --git a/server/test/visual-editor.test.mjs b/server/test/visual-editor.test.mjs
+index 9239eb6..3e1a734 100644
+--- a/server/test/visual-editor.test.mjs
++++ b/server/test/visual-editor.test.mjs
+@@ -10,3 +10,3 @@ import {VisualEditorDocuments} from '../src/visual-editor.mjs';
+ import {GramlotServer} from '@gramlot/gramlot/server';
+-import {Page, VisualEditor} from '@gramlot/gramlot/page';
++import {Page} from '@gramlot/gramlot/page';
+ const {startServer} = await import(globalThis.Bun ? '../src/bun.mjs' : '../src/node.mjs');
+@@ -75,3 +75,3 @@ test('configured page exposes document commands only on its editor and serves sa
+         async main(root) {
+-            new VisualEditor(root, {datapath:'__editor', dataRoot:'', codeDocument:await service.document('page')});
++            root.dataSetter({destination_path:'codeDocument',value:await service.document('page')});
+         }

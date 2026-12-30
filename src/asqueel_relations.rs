@@ -256,6 +256,20 @@ pub fn relation_level(source: &Bag, roots: &[&str], request: &Json) -> Result<Ba
         attrs.insert("table".into(), name.into());
         attrs.insert("pkg".into(), package.into());
         attrs.insert("node_kind".into(), "column".into());
+        if level.many.is_empty() {
+            let mut cell = Attrs::new();
+            cell.insert("name".into(), caption(column).into());
+            cell.insert(
+                "dtype".into(),
+                text(column, "dtype").ok_or("Missing field type")?.into(),
+            );
+            for key in ["format", "width"] {
+                if let Some(value) = text(column, key) {
+                    cell.insert(key.into(), value.into());
+                }
+            }
+            attrs.insert("fieldcellattr".into(), Value::Object(cell));
+        }
         bag.append_node(level.item(
             &column.label,
             caption(column),
