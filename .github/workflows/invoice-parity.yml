@@ -72,21 +72,31 @@ jobs:
           python -m pip install ./python-server 'asqueel[postgresql]'
           python -m pip list | grep -E 'gramlot|asqueel|genro|psycopg'
           python tests/invoice-parity/python_store.py
+          python tests/invoice-parity/views.py
       - name: Node grouped selection
         if: success() || steps.python.outcome == 'failure'
         run: |
           git -C js-server apply ../tests/invoice-parity/node.patch
-          cp tests/invoice-parity/node_store.mjs js-server/server/
+          cp tests/invoice-parity/{node_store,views}.mjs js-server/server/
           cd js-server/server
           npm install --workspaces=false --no-package-lock --ignore-scripts --no-audit --no-fund @gramlot/gramlot @asqueel/asqueel-js pg
           npm list --workspaces=false --depth=0
           node node_store.mjs
-      - name: Verify the adapter change before committing
-        if: always() && steps.python.outcome == 'success'
-        working-directory: python-server
+          node views.mjs
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Verify the Node adapter before committing
+        working-directory: js-server
         run: |
-          python -m pip install -e '.[test,uvicorn,django,flask,fastapi,kajenn,kajennspa,kajenn-asqueel,postgresql,system-monitor,gallery,docs]' 'kajenn-db[asqueel,sqlalchemy,django]' 'asqueel[migration,postgresql]'
-          python -m pytest -q
+          npm install --no-package-lock --no-audit --no-fund playwright@latest
+          npm test -w server
+          npx playwright install --with-deps chromium
+          cd server
+          bun test --timeout 30000 test/server.test.mjs test/quickstart.test.mjs test/gallery.test.mjs
+          chromium=$(node -p "require('../node_modules/playwright').chromium.executablePath()")
+          node test/browser.mjs node ../node_modules/playwright/index.mjs "$chromium"
+          node test/browser.mjs bun ../node_modules/playwright/index.mjs "$chromium"
       - name: Report duration and disk use
         if: always()
         run: |

@@ -749,6 +749,10 @@ impl Drop for Selection {
 }
 
 #[cfg(test)]
+#[path = "../tests/invoice-parity/views.rs"]
+mod invoice_views;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn invoice_source() -> Result<genro_bag::Bag, String> {
@@ -779,6 +783,7 @@ mod tests {
     fn invoice_windows_and_groups_share_cache() {
         let dsn = std::env::var("ASQUEEL_PG_DSN").unwrap();
         let mut client = Client::connect(&dsn, NoTls).unwrap();
+        invoice_views::check(&mut client);
         asqueel::cached_fetch::install(&mut client).unwrap();
         client.batch_execute("CREATE SCHEMA billing;CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date,qty integer DEFAULT 2);CREATE TABLE billing.detail(id integer PRIMARY KEY,parent_id integer,amount numeric,label text);INSERT INTO billing.detail VALUES (1,1,2.50,'A'),(2,1,3.50,'B');CREATE INDEX ON billing.detail(parent_id);
             INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END,CASE WHEN i%3=0 THEN NULL ELSE DATE '2022-01-02' END FROM generate_series(1,410429) i").unwrap();
