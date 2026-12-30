@@ -1,0 +1,86 @@
+name: Invoice selection parity
+on:
+  push:
+    branches: [trial/invoice-postgres-073]
+permissions:
+  contents: read
+concurrency: invoice-selection-073
+jobs:
+  invoices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:latest
+        env:
+          POSTGRES_PASSWORD: localtest
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: localtest
+      PGDATABASE: postgres
+      ASQUEEL_PG_DSN: host=127.0.0.1 user=postgres password=localtest dbname=postgres
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: gramlot-org/gramlot-py-server
+          ref: develop
+          path: python-server
+      - uses: actions/checkout@v6
+        with:
+          repository: gramlot-org/gramlot-js-server
+          ref: develop
+          path: js-server
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 'node'
+      - name: Record inputs and sample disk usage
+        run: |
+          for repo in . python-server js-server; do git -C "$repo" rev-parse HEAD; done
+          psql -c 'SELECT version()'
+          docker inspect --format '{{.Image}}' "${{ job.services.postgres.id }}"
+          rustup update stable --no-self-update
+          rustc --version
+          node -v
+          python -V
+          date +%s > "$RUNNER_TEMP/started"
+          nohup setsid bash -c 'while true; do df --output=used -k . | tail -1 >> "$1"; sleep 2; done' monitor "$RUNNER_TEMP/space" </dev/null >/dev/null 2>&1 &
+      - name: Rust cache, related fields, totals, groups and branches
+        run: |
+          cargo update
+          cargo tree --features asqueel | grep -E 'gramlot-|genro-|asqueel'
+          cargo test --features asqueel --lib invoice_windows_and_groups_share_cache -- --ignored
+          find target/debug/deps -type f -executable -name 'gramlot_rust_server-*' -exec sha256sum {} +
+      - name: Recreate the first 500 rows dropped by the Rust cache test
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE billing.invoice_row(id integer PRIMARY KEY,state text,issued date,qty integer DEFAULT 2);
+          INSERT INTO billing.invoice_row SELECT i, CASE WHEN i%2=0 THEN 'WA' ELSE 'VIC' END,
+            CASE WHEN i%3=0 THEN NULL ELSE DATE '2022-01-02' END FROM generate_series(1,500) i;
+          SELECT state, count(*),sum(qty),sum(qty*1.5) FROM billing.invoice_row GROUP BY ROLLUP(state);
+          SQL
+      - name: Python grouped selection
+        id: python
+        run: |
+          python -m pip install ./python-server 'asqueel[postgresql]'
+          python -m pip list | grep -E 'gramlot|asqueel|genro|psycopg'
+          python tests/invoice-parity/python_store.py
+      - name: Node grouped selection
+        if: success() || steps.python.outcome == 'failure'
+        run: |
+          cp tests/invoice-parity/node_store.mjs js-server/server/
+          cd js-server/server
+          npm install --workspaces=false --no-package-lock --ignore-scripts --no-audit --no-fund @gramlot/gramlot @asqueel/asqueel-js pg
+          npm list --workspaces=false --depth=0
+          node node_store.mjs
+      - name: Report duration and disk use
+        if: always()
+        run: |
+          echo "Duration $(( $(date +%s) - $(cat "$RUNNER_TEMP/started") )) seconds"
+          awk 'NR==1 {base=$1} $1>max {max=$1} END{print "peak KiB",max,"growth KiB",max-base}' "$RUNNER_TEMP/space"
