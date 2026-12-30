@@ -44,6 +44,15 @@ async function check(count){
     store.selection_totals(null,{request:'probe',revision:frame.getItem('window.revision'),plan,...meta});
     await store.pending;
     assert.deepEqual(reply.values.map(Number),[count*2,count*3]);
+    for(const start of [0,count-50]){
+        store.selection_totals(null,{request:'part',revision:frame.getItem('window.revision'),plan,subtotal:['state'],start,count:50,...meta});
+        await store.pending;
+        assert.ok(reply.subtotals,JSON.stringify(reply));
+        if(count===250){
+            if(!start)assert.deepEqual(reply.subtotals,{});
+            else assert.deepEqual(reply.subtotals[249][0].values.map(Number),[500,750]);
+        } else assert.deepEqual(reply.subtotals[start][0].values.map(Number),[2,3]);
+    }
     console.log('Node',count,reply.values.map(Number));
 }
 try {

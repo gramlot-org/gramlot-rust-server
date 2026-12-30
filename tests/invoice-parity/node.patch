@@ -1,0 +1,89 @@
+diff --git a/server/src/db/selection-projection.mjs b/server/src/db/selection-projection.mjs
+index 42d6c93..acc4dc0 100644
+--- a/server/src/db/selection-projection.mjs
++++ b/server/src/db/selection-projection.mjs
+@@ -44,7 +44,7 @@ function measure(source, table, field, operations, separator=', ') {
+     return {field:alias, name,dtype,expression,params};
+ }
+ 
+-export function totalsProjection(plan, fields) {
++export function totalsProjection(plan, fields, aggregate=true) {
+     if (typeof plan!=='string'||plan.length>32768) throw Error('Invalid totals request');
+     const trees=JSON.parse(plan), sqlparams={};
+     if (!Array.isArray(trees)||!trees.length||trees.length>64) throw Error('Invalid number of totals');
+@@ -67,7 +67,7 @@ export function totalsProjection(plan, fields) {
+         }
+         throw Error('Unsupported total');
+     }
+-    return {columns:trees.map((tree,i)=>'SUM('+compile(tree)+') AS grid_sum_'+i).join(', '),sqlparams,size:trees.length};
++    return {columns:trees.map((tree,i)=>(aggregate?'SUM(':'(')+compile(tree)+') AS grid_sum_'+i).join(', '),sqlparams,size:trees.length};
+ }
+ 
+ export class Projection {
+diff --git a/server/src/db/virtual-selection.mjs b/server/src/db/virtual-selection.mjs
+index a2ca0c2..58e0c32 100644
+--- a/server/src/db/virtual-selection.mjs
++++ b/server/src/db/virtual-selection.mjs
+@@ -98,7 +98,41 @@ export class VirtualSelectionStore extends BasePageStore {
+             }
+         });
+     }
+-    selection_totals(node,{request,revision,plan,_subscription_metadata}) {
++    async closures(cache,filter,plan,fields,start,count) {
++        const numeric=this.projection.totalFields;
++        if(!Array.isArray(fields)||!fields.length||fields.length>64||new Set(fields).size!==fields.length||
++            fields.some(f=>!this.projection.fields.includes(f)||numeric.has(f))||
++            !Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(count)||count<1||count>1000||start+count>this.total)
++            throw Error('Invalid subtotal window');
++        const {columns,sqlparams,size}=totalsProjection(plan,numeric,false);
++        const dimensions=fields.map((f,i)=>'$'+(this.projection.cells.get(f).field_getter??f)+' AS dimension_'+i);
++        const result={}, runs=new Map(), end=start+count;
++        let stop=Math.min(end+1,this.total);
++        while(stop){
++            const offset=Math.max(0,stop-2048);
++            const records=await cache.query({...filter,columns:[columns,...dimensions].join(', '),
++                sqlparams:{...filter.sqlparams,...sqlparams},order_by:this.totalOrder,offset,limit:stop-offset}).fetch();
++            if(records.length!==stop-offset)throw Error('Selection changed');
++            for(let pos=stop-1;pos>=offset;pos--){
++                const row=records[pos-offset];
++                for(const [i,field] of fields.entries()){
++                    const value=row['dimension_'+i]?.valueOf();
++                    if(!runs.has(field)||runs.get(field).value!==value){
++                        const values=Array.from({length:size},()=>createDecimal('0'));
++                        runs.set(field,{value,values,pos});
++                        if(pos>=start&&pos<end)(result[pos]??=[]).push({field,values});
++                    }
++                    const {values}=runs.get(field);
++                    for(let j=0;j<size;j++)values[j]=values[j].plus(String(row['grid_sum_'+j]??0));
++                }
++                if(pos<start&&[...runs.values()].every(r=>r.pos<start||r.pos>=end))return result;
++            }
++            stop=offset;
++        }
++        return result;
++    }
++
++    selection_totals(node,{request,revision,plan,subtotal,start,count,_subscription_metadata}) {
+         this.pending=this.pending.then(async()=>{
+             if(this.closed)return;
+             const result={request};
+@@ -108,6 +142,7 @@ export class VirtualSelectionStore extends BasePageStore {
+                 const filter=this.report?.selected.length?this.report.filter(this.report.selected):{};
+                 const cache=this.table.cached(this.owner+':rows',this.adapter);
+                 const [row]=await cache.query({...filter,columns,sqlparams:{...filter.sqlparams,...sqlparams}}).fetch();
++                if(subtotal!==undefined)result.subtotals=await this.closures(cache,filter,plan,subtotal,start,count);
+                 result.values=Array.from({length:size},(_,i)=>{
+                     const value=row['grid_sum_'+i];
+                     return value==null?null:createDecimal(String(value));
+@@ -164,9 +199,11 @@ export class VirtualSelectionStore extends BasePageStore {
+                 start=criteriaChanged?0:Math.min(start,Math.max(0,this.total-count));
+                 const order=criteria.map(([field,d])=>'$'+field+(d==='a'?' ASC':' DESC'));
+                 const order_by=[...order,...fields.filter(f=>!seen.has(f)).map(f=>'$'+f)].join(', ');
++                this.totalOrder=order_by;
+                 records=await cache.query({...filter,columns:fields.map(f=>'$'+f).join(', '),order_by,limit:count,offset:start}).fetch();
+             }else{
+                 start=criteriaChanged?0:Math.min(start,Math.max(0,this.total-count));
++                this.totalOrder=[...criteria.map(([f,d])=>'$'+f+(d==='a'?' ASC':' DESC')),'$_rowidx'].join(', ');
+                 records=await cache.fetch({start,count});
+             }
+             window_ms=performance.now()-tick;

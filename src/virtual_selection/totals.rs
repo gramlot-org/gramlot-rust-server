@@ -48,7 +48,12 @@ impl Formula<'_> {
 }
 
 impl Selection {
+    #[cfg(test)]
     pub(super) fn totals(&mut self, req: &Bag) -> Result<Value, String> {
+        Ok(self.selection_totals(req)?.remove("values").unwrap())
+    }
+
+    pub(super) fn selection_totals(&mut self, req: &Bag) -> Result<Attrs, String> {
         if !self.cached || self.reprojected || integer(req, "revision")? != self.revision {
             return Err("Selection changed".into());
         }
@@ -69,9 +74,12 @@ impl Selection {
         };
         let mut columns = vec![];
         let mut names = vec![];
+        let mut detail = vec![];
         for (i, node) in trees.iter().enumerate() {
             let name = format!("grid_sum_{i}");
-            columns.push(format!("SUM({}) AS {name}", formula.expr(node, 0)?));
+            let expression = formula.expr(node, 0)?;
+            columns.push(format!("SUM({expression}) AS {name}"));
+            detail.push(format!("CAST(({expression}) AS NUMERIC) AS {name}"));
             names.push(name);
         }
         let mut options: asqueel::Kwargs<asqueel::QueryArg> =
@@ -94,15 +102,126 @@ impl Selection {
             .cached(&key)
             .map_err(|e| e.to_string())?;
         let result = cache
-            .query(self.client.as_mut().unwrap(), options)
+            .query(self.client.as_mut().unwrap(), options.clone())
             .map_err(|e| e.to_string())?;
         let keys = names.iter().map(String::as_str).collect::<Vec<_>>();
         let mut row = rows(result, &keys)?.pop().ok_or("Missing totals")?;
-        Ok(Value::List(
-            names
-                .iter()
-                .map(|name| row.remove(name).unwrap_or_default())
-                .collect(),
-        ))
+        let mut response = Attrs::new();
+        response.insert(
+            "values".into(),
+            Value::List(
+                names
+                    .iter()
+                    .map(|name| row.remove(name).unwrap_or_default())
+                    .collect(),
+            ),
+        );
+        if let Some(groups) = req.get_item_static("subtotal") {
+            let Value::List(groups) = groups else {
+                return Err("Invalid subtotal fields".into());
+            };
+            let start = integer(req, "start")?;
+            let count = integer(req, "count")?;
+            if groups.is_empty()
+                || groups.len() > 64
+                || start < 0
+                || !(1..=1000).contains(&count)
+                || start > self.total - count
+            {
+                return Err("Invalid subtotal window".into());
+            }
+            let allowed = self.projection.fields(&self.spec);
+            let mut dimensions = Vec::new();
+            for (i, g) in groups.into_iter().enumerate() {
+                let Value::Scalar(Scalar::Str(field)) = g else {
+                    return Err("Invalid field".into());
+                };
+                if !allowed.contains(&field)
+                    || fields.contains(&field)
+                    || dimensions.contains(&field)
+                {
+                    return Err("Invalid subtotal".into());
+                }
+                let name = format!("dimension_{i}");
+                detail.push(format!("${} AS {name}", self.projection.getter(&field)));
+                names.push(name);
+                dimensions.push(field);
+            }
+            options[0].1 = detail.join(", ").into();
+            options.push(("order_by", self.total_order.clone().into()));
+            let end = start + count;
+            let mut stop = self.total.min(end.saturating_add(1));
+            let size = names.len() - dimensions.len();
+            let keys = names.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut closed = Attrs::new();
+            let mut runs =
+                vec![(Value::default(), -1_i64, vec![Decimal::ZERO; size]); dimensions.len()];
+            while stop > 0 {
+                let offset = (stop - 2048).max(0);
+                let mut opts = options.clone();
+                opts.extend([("offset", offset.into()), ("limit", (stop - offset).into())]);
+                let records = rows(
+                    cache
+                        .query(self.client.as_mut().unwrap(), opts)
+                        .map_err(|e| e.to_string())?,
+                    &keys,
+                )?;
+                if records.len() as i64 != stop - offset {
+                    return Err("Selection changed".into());
+                }
+                for (i, record) in records.into_iter().enumerate().rev() {
+                    let pos = offset + i as i64;
+                    for (i, field) in dimensions.iter().enumerate() {
+                        let (value, last, sums) = &mut runs[i];
+                        let current = &record[&names[size + i]];
+                        if *last < 0 || *value != *current {
+                            *last = pos;
+                            *value = current.clone();
+                            sums.fill(Decimal::ZERO);
+                        }
+                        if !(start..end).contains(last) {
+                            continue;
+                        }
+                        for (j, sum) in sums.iter_mut().enumerate() {
+                            if let Value::Scalar(Scalar::Decimal(v)) = &record[&names[j]] {
+                                *sum = sum.checked_add(*v).ok_or("Subtotal overflow")?;
+                            }
+                        }
+                        let key = last.to_string();
+                        if !closed.contains_key(&key) {
+                            closed.insert(key.clone(), Value::List(vec![]));
+                        }
+                        let Some(Value::List(items)) = closed.get_mut(&key) else {
+                            unreachable!()
+                        };
+                        let field_value = Value::from(field.as_str());
+                        let data = Value::Object(Attrs::from([
+                            ("field".to_string(), field_value.clone()),
+                            (
+                                "values".to_string(),
+                                Value::List(
+                                    sums.iter().map(|v| Scalar::Decimal(*v).into()).collect(),
+                                ),
+                            ),
+                        ]));
+                        if let Some(old) = items
+                            .iter_mut()
+                            .find(|item| matches!(item,Value::Object(m) if m["field"]==field_value))
+                        {
+                            *old = data;
+                        } else {
+                            items.push(data);
+                        }
+                    }
+                    if pos < start && runs.iter().all(|(_, p, _)| !(start..end).contains(p)) {
+                        stop = 0;
+                        break;
+                    }
+                }
+                stop = stop.min(offset);
+            }
+            response.insert("subtotals".into(), Value::Object(closed));
+        }
+        Ok(response)
     }
 }

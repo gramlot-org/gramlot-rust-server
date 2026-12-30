@@ -46,6 +46,15 @@ def check(count):
         store.selection_totals(None, 'probe', frame['window.revision'], plan, _subscription_metadata={'pageId': 'probe'})
         reply = publish.call_args.args[1]
         assert reply['values'] == [count * 2, count * 3], reply
+        for start in [0, count - 50]:
+            store.selection_totals(None, 'part', frame['window.revision'], plan, subtotal=['state'], start=start, count=50,
+                                   _subscription_metadata={'pageId': 'probe'})
+            result = publish.call_args.args[1]
+            assert 'subtotals' in result, result
+            if count == 250:
+                assert result['subtotals'] == ({'249': [{'field': 'state', 'values': [500, 750]}]} if start else {})
+            else:
+                assert result['subtotals'][str(start)][0]['values'] == [2, 3]
     print('Python', count, reply['values'])
 
 

@@ -75,6 +75,7 @@ jobs:
       - name: Node grouped selection
         if: success() || steps.python.outcome == 'failure'
         run: |
+          git -C js-server apply ../tests/invoice-parity/node.patch
           cp tests/invoice-parity/node_store.mjs js-server/server/
           cd js-server/server
           npm install --workspaces=false --no-package-lock --ignore-scripts --no-audit --no-fund @gramlot/gramlot @asqueel/asqueel-js pg
