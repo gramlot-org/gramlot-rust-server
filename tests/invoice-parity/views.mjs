@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {Page} from '@gramlot/gramlot/page';
 import pg from 'pg';
 
-class Invoice extends Page {
+export class Invoice extends Page {
+    main() {}
     async views(params) {
         const db=new pg.Client();
         await db.connect();

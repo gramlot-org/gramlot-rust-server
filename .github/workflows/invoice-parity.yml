@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: gramlot-org/gramlot-py-server
-          ref: develop
+          ref: feat/invoice-configurator-073
           path: python-server
       - uses: actions/checkout@v6
         with:
@@ -68,30 +68,38 @@ jobs:
       - name: Python grouped selection
         id: python
         run: |
-          git -C python-server apply ../tests/invoice-parity/python.patch
           python -m pip install ./python-server 'asqueel[postgresql]'
           python -m pip list | grep -E 'gramlot|asqueel|genro|psycopg'
           python tests/invoice-parity/python_store.py
           python tests/invoice-parity/views.py
-      - name: Node grouped selection
-        if: success() || steps.python.outcome == 'failure'
+      - name: Prepare the coordinated adapter dependencies
+        working-directory: js-server
+        env:
+          GRAMLOT_SOURCE_REF: develop
+          GRAMLOT_REF: feat/invoice-configurator-073
         run: |
-          git -C js-server apply ../tests/invoice-parity/node.patch
+          git apply ../tests/invoice-parity/node.patch
+          npm pkg set 'devDependencies.pg=*' -w server
+          python scripts/prepare_source_dependencies.py
+      - name: Node grouped selection
+        run: |
           cp tests/invoice-parity/{node_store,views}.mjs js-server/server/
           cd js-server/server
-          npm install --workspaces=false --no-package-lock --ignore-scripts --no-audit --no-fund @gramlot/gramlot @asqueel/asqueel-js pg
-          npm list --workspaces=false --depth=0
+          npm list -w server --depth=0
           node node_store.mjs
-          node views.mjs
+          PYTHONPATH=../build/source-dependencies/gramlot/src python ../../tests/invoice-parity/personal.py > personal.tytx
+          cp ../../tests/invoice-parity/personal.mjs .
+          ../node_modules/.bin/playwright install --with-deps chromium webkit
+          node personal.mjs
       - uses: oven-sh/setup-bun@v2
+        if: always()
         with:
           bun-version: latest
       - name: Verify the Node adapter before committing
+        if: always() && hashFiles(x27js-server/node_modules/playwright/package.jsonx27) != x27x27
         working-directory: js-server
         run: |
-          npm install --no-package-lock --no-audit --no-fund playwright@latest
           npm test -w server
-          npx playwright install --with-deps chromium
           cd server
           bun test --timeout 30000 test/server.test.mjs test/quickstart.test.mjs test/gallery.test.mjs
           chromium=$(node -p "require('../node_modules/playwright').chromium.executablePath()")
