@@ -96,7 +96,7 @@ jobs:
         with:
           bun-version: latest
       - name: Verify the Node adapter before committing
-        if: always() && hashFiles(x27js-server/node_modules/playwright/package.jsonx27) != x27x27
+        if: always() && hashFiles('js-server/node_modules/playwright/package.json') != ''
         working-directory: js-server
         run: |
           npm test -w server
