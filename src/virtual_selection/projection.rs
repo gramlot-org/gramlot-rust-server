@@ -169,7 +169,7 @@ impl Projection {
             kind = match op {
                 "join" if string && i + 1 == ops.len() => {
                     self.params.insert(format!("{alias}_sep"), sep.into());
-                    expr = format!("{scope}.aggregate(join({expr}, :{alias}_sep) AS {alias})");
+                    expr = format!("{scope}.aggregate(sum({expr}, :{alias}_sep) AS {alias})");
                     kind = "T".into();
                     continue;
                 }
